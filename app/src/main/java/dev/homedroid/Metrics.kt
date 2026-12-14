@@ -2,6 +2,7 @@ package dev.homedroid
 
 import android.content.Context
 import android.net.TrafficStats
+import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.system.Os
@@ -80,20 +81,19 @@ object Metrics {
     /** The hottest CPU sensor, on phones that let apps read them; null otherwise. */
     private fun cpuTempC(): Double? {
         val zones = File("/sys/class/thermal").listFiles().orEmpty().filter { it.name.startsWith("thermal_zone") }
-        val temps = zones.mapNotNull { z ->
+        return ThermalCore.hottest(zones.mapNotNull { z ->
             try {
-                val type = File(z, "type").readText().trim().lowercase()
-                if (CPU_SENSOR.none { it in type }) return@mapNotNull null
-                val raw = File(z, "temp").readText().trim().toDouble()
-                (if (raw > 1000) raw / 1000 else raw).takeIf { it in 5.0..130.0 }
+                val type = File(z, "type").readText()
+                if (!ThermalCore.isCpuSensor(type)) return@mapNotNull null
+                type to File(z, "temp").readText()
             } catch (_: Exception) {
                 null
             }
-        }
-        return temps.maxOrNull()?.let { Math.round(it * 10) / 10.0 }
+        })
     }
 
-    private fun thermalStatus(ctx: Context) = when (ctx.getSystemService(PowerManager::class.java).currentThermalStatus) {
+    // The thermal status API arrived in Android 10; Android 9 reports "unknown".
+    private fun thermalStatus(ctx: Context) = if (Build.VERSION.SDK_INT < 29) "unknown" else when (ctx.getSystemService(PowerManager::class.java).currentThermalStatus) {
         PowerManager.THERMAL_STATUS_NONE -> "normal"
         PowerManager.THERMAL_STATUS_LIGHT -> "warm"
         PowerManager.THERMAL_STATUS_MODERATE -> "hot"
@@ -101,6 +101,4 @@ object Metrics {
         PowerManager.THERMAL_STATUS_CRITICAL, PowerManager.THERMAL_STATUS_EMERGENCY, PowerManager.THERMAL_STATUS_SHUTDOWN -> "critical"
         else -> "unknown"
     }
-
-    private val CPU_SENSOR = listOf("cpu", "tsens", "soc", "big", "little", "mtktscpu", "exynos")
 }

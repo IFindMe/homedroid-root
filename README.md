@@ -12,7 +12,9 @@
 ![Android 10+](https://img.shields.io/badge/Android-10%2B-3ddc84)
 ![Root Optional/Full](https://img.shields.io/badge/root-Magisk%20%2F%20KernelSU-00e5ff)
 
-**[Website](https://homedroid.seltiv.com/) · [Download 0.9.6.4-beta-root](https://github.com/DaDevMikey/homedroid-root/releases/tag/v0.9.6.4-beta-root) · [Upstream (non-root)](https://github.com/sudiptacmd/homedroid)**
+**[English](README.md) | [العربية](README.ar.md) | [繁體中文（台灣）](README.zh-TW.md)**
+
+**[Website](https://homedroid.seltiv.com/) · [Video guides](https://homedroid.seltiv.com/guides/) · [Download 0.9.6.4-beta-root](https://github.com/DaDevMikey/homedroid-root/releases/tag/v0.9.6.4-beta-root) · [Upstream (non-root)](https://github.com/sudiptacmd/homedroid) · [Desktop companion](#homedroid-desktop)**
 
 That phone in your drawer still has a CPU, a camera, Wi-Fi and storage. **Homedroid Root** (`dev.homedroid.root`) extends [Homedroid](https://github.com/sudiptacmd/homedroid) by Sudipta Goswami with **Full Root (UID 0)** capabilities via Magisk or KernelSU (no module required, with automatic `proot` fallback when unrooted):
 
@@ -25,13 +27,80 @@ That phone in your drawer still has a CPU, a camera, Wi-Fi and storage. **Homedr
 
 Original Homedroid built by **Sudipta Goswami** (`sudiptacmd`). Full Root edition & root features by **DaDevMikey (Mikey Kooijman)**.
 
+Since **0.9.6**, it also earns its place on the desk: a standby clock, a MacroPads button
+deck and a wireless webcam through Homedroid Desktop. Free software, built by Sudipta Goswami.
+
+## Who Homedroid is for
+
+- **A personal file server without a PC running 24/7.** Turn an old Android phone into a home NAS for documents, photos, and backups. Access your files on your home network without paying to keep a desktop PC powered on around the clock.
+- **A second life for spare Android phones.** Give the phone collecting dust in a drawer a new job as a home server for file sharing, Jellyfin, or photo backups.
+- **Self-hosted tools for small teams.** Run lightweight internal web apps, team dashboards, and intranet pages for your small business on a spare Android phone. Your team can open them in a browser on the office network.
+
 <img src="docs/screenshots/dashboard-overview-dark.png" width="1000" alt="Homedroid 0.9.6 web dashboard: an old Android phone home server, Forest theme, server health and live vitals">
 
 *Phone screenshots are from an emulator. Dashboard screenshots use the actual dashboard with
-mock API data, not hardware benchmarks. Last updated: 30 November 2026.*
+mock API data, not hardware benchmarks. Last updated: 13 December 2026.*
 
 ## What’s new
 
+**1.2.3** keeps generated logins out of service logs (the module card reads them from their files instead), masks secrets in
+the MCP log tool, adds Russian, makes the show-password button reachable with a TV remote or keyboard, and states the Android 8.0+
+requirement more clearly. See the [release notes](docs/releases/v1.2.3.md).
+
+**1.2.2** is the first published build with the 1.2.1 changes. It also updates the bundled SSH server, Caddy,
+cloudflared and Tailscale libraries for newly published vulnerabilities, shows the right dashboard address on phones with
+several networks, keeps apps without an admin account off Tailscale and fixes a Home Assistant reinstall after a failed attempt.
+See the [release notes](docs/releases/v1.2.2.md).
+
+**1.2.1** restarts only the services a change affects, so installing, updating or toggling a module no
+longer restarts the whole server. It adds a **Keep logs in memory only** option and writes logs far less often, adds the OpenTubeX
+sync server module, masks IP addresses and identifiers in diagnostics reports, keeps IPCam armed across server restarts and fixes Romm's first start.
+Local AI now needs Android 10+, and Home Assistant needs a 64-bit phone. See the [release notes](docs/releases/v1.2.1.md).
+
+**1.2.0** is a security release: connections from 127.0.0.1 are no longer trusted, which tightens
+qBittorrent, Caddy, the dashboard firewall, pairing and several modules. It also adds a diagnostics report
+for bug reports, the El Capitane theme, and the Romm and Fireshare modules. If you use a dashboard
+allow-list, add 127.0.0.1 to keep Tailscale and tunnel access. See the [release notes](docs/releases/v1.2.0.md).
+
+**1.1.0** adds the n8n and Audiobookshelf modules, Battery guard (experimental smart-plug
+charging limits), Android 8 support and Traditional Chinese. Java 21 and 25 now start on phones
+where newer Paper versions failed, updating a module restarts only that module and keeps it
+installed, and logs survive app updates. See the [release notes](docs/releases/v1.1.0.md).
+
+**1.0.0** is the first stable release. Minecraft (Paper) lets you pick the Paper version, with the
+matching Java runtime and one-tap EULA acceptance. It also fixes Immich's Valkey crash-loop on some
+ARM64 kernels and Syncthing's hanging web UI, and adds Arabic to the phone app. See the
+[release notes](docs/releases/v1.0.0.md).
+
+**0.9.8.2 beta** adds Android 9 support, filex, Minecraft (Paper), and batch transfers in Direct
+Share. Safari can receive large files over trusted HTTPS. This beta also fixes Jellyfin artwork
+dependencies, first login in the Arr apps, and Windows 10 companion startup. See the
+[release notes](docs/releases/v0.9.8.2-beta.md).
+
+**0.9.8.1 beta** adds a guest device list to Direct Share. Open the same LAN address in both
+browsers, choose a device, and send files directly. See the [release notes](docs/releases/v0.9.8.1-beta.md).
+
+**0.9.8 beta** adds Direct Share for encrypted browser-to-browser transfers, app logos on the
+dashboard’s Modules page, and an Eclipse Mosquitto module for MQTT. Files can also locate more
+USB mounts when Android limits directory listing. See the [release notes](docs/releases/v0.9.8-beta.md).
+
+**0.9.7 beta** adds search to the Android app library and dashboard Modules, corrects CPU
+temperature readings on phones with a battery charge gauge named `soc`, and discovers more USB
+drives on Android 11 and later. See the [release notes](docs/releases/v0.9.7-beta.md).
+
+**0.9.6.9 beta** fixes web hosting on Android devices that cannot resolve `localhost`
+when Caddy starts ([#44](https://github.com/sudiptacmd/homedroid/issues/44)).
+**0.9.6.8 beta** adds four community modules: Vaultwarden (password manager), Syncthing (folder
+sync), aria2 (a light torrent client) and a Cloudflare solver for Prowlarr, with their address
+filter and RPC binding hardened.
+**0.9.6.6 beta** stops servers restarting in a loop on some Android 11 and 12 phones
+([#31](https://github.com/sudiptacmd/homedroid/issues/31)), lets 32-bit phones install apps
+again ([#28](https://github.com/sudiptacmd/homedroid/issues/28)) and shows USB drives in Files
+([#24](https://github.com/sudiptacmd/homedroid/issues/24)).
+**0.9.6.5 beta** fixes local AI crashing on Android 17
+([#27](https://github.com/sudiptacmd/homedroid/issues/27)) and asks you to type "delete" before an
+app's library is deleted. Homedroid Desktop no longer freezes after Unpair, and its Windows 11 virtual camera
+now shows up in Windows apps.
 **0.9.6.4 beta** shows whether an installed app really has an update (Update highlighted, Up to date,
 or Checking...), adds a "Check for updates" button and an "Update all" button that updates only the
 outdated apps, one by one, in both the dashboard and the Android app
@@ -71,7 +140,7 @@ The companion is a small Rust binary, about 1 MB on Linux, with no separate lang
 Unpack it and run `homedroid-desktop` (`homedroid-desktop.exe` on Windows). With no arguments,
 it opens a local control page at `http://127.0.0.1:8891`.
 
-| Computer | 0.9.6 beta download |
+| Computer | 0.9.6 or newer download |
 |---|---|
 | Linux x86_64 | [homedroid-desktop-v0.9.6.4-beta-linux-x86_64.tar.gz](https://github.com/sudiptacmd/homedroid/releases/download/v0.9.6.4-beta/homedroid-desktop-v0.9.6.4-beta-linux-x86_64.tar.gz) |
 | Linux ARM64 | [homedroid-desktop-v0.9.6.4-beta-linux-aarch64.tar.gz](https://github.com/sudiptacmd/homedroid/releases/download/v0.9.6.4-beta/homedroid-desktop-v0.9.6.4-beta-linux-aarch64.tar.gz) |
@@ -102,10 +171,16 @@ ssh -p 8022 <phone-ip> torrent 'magnet:?…' # download into Media/Downloads
 ssh -p 8022 <phone-ip> torrent list        # progress
 ```
 
+To run Linux tools beyond the built-in modules, see the [Alpine package guide](https://homedroid.seltiv.com/guides/alpine-packages/).
+
+If a module install fails after Alpine is unpacked, open a new Terminal or SSH session and
+run `PROOT_VERBOSE=2 alpine` to see where PRoot fails while starting the Alpine shell.
+
 For remote access, enable **Tailscale** and follow its login link, or set up a **Cloudflare
 Tunnel** with a hostname pointing to the service’s local port. Both work behind CGNAT without
 router port forwarding. Each module includes a setup guide. The direct LAN address is HTTP;
-use a trusted network or an encrypted tunnel.
+use a trusted network or an encrypted tunnel. Other VPN services, such as ZeroTier, cannot run
+the same way; see [Requirements and limitations](#requirements-and-limitations).
 
 ## What runs on the phone
 
@@ -115,25 +190,51 @@ use a trusted network or an encrypted tunnel.
 | SSH & SFTP | Public-key login, file transfer and SSH port forwarding | 8022, configurable |
 | Caddy | Serves `~/www` and hosted sites | 8080 |
 | Jellyfin | Media library with phone hardware encoding through MediaCodec | 8096 |
+| Audiobookshelf | Audiobook and podcast libraries with listening progress across devices | 13378 |
 | Immich | Photo/video backup; machine learning disabled | 2283 |
 | qBittorrent | Downloads into Jellyfin’s shared Media folder | 8081 |
+| aria2 | Lightweight torrent client for the same folder, driven by Radarr/Sonarr over RPC | 6800 |
 | Prowlarr | Torrent indexers in one place, synced to Radarr and Sonarr | 9696 |
+| Cloudflare solver | Passes Cloudflare browser checks for Prowlarr indexers with the phone's WebView (FlareSolverr-compatible); this phone only | 8191 |
 | Radarr / Sonarr | Find, download and file movies / TV shows | 7878 / 8989 |
 | Jellyseerr (Seerr) | Search and request page that feeds Radarr and Sonarr | 5055 |
-| Home Assistant | Network and cloud integrations | 8123 |
+| Home Assistant | Network and cloud integrations (64-bit phones) | 8123 |
 | IPCam | Live camera, photos, motion clips, microphone and spoken announcements | 8800 |
 | Local AI | llama.cpp, chat, routines, OpenAI-compatible API at `/v1` | 8090 |
 | AdGuard Home | DNS filtering, blocklists and query logs | UI 3000, DNS 1053 |
+| Eclipse Mosquitto | Password-protected MQTT broker for Home Assistant and other smart home devices | 18830 |
 | Network tools | Discovery, ping, traceroute, DNS, nmap, HTTP checks, whois, speed tests | 8800 |
 | Wake on LAN | Magic packets for saved computers | 8800 |
+| Battery guard | Switches a smart plug so a plugged-in phone's battery stays between two levels | 8800 |
+| IR blaster | Sends infrared codes from the phone's own emitter (phones that have one; off by default; [guide](docs/guides/ir-blaster.md)) | 8800 |
 | Cluster | Paired phones, service management and file/app moves over mutual TLS | 8801 |
 | MCP server | Assistant tools, separate token, off by default | 8800, `/mcp` |
 | Mail (Stalwart) | SMTP, IMAP and JMAP for your own domain; web admin | 2525, 2587, 4650, 9930, 8825 |
+| Syncthing | Peer-to-peer folder sync with your computers and phones, no cloud account | UI 8384, sync 22000, discovery 21027 |
+| Vaultwarden | Self-hosted Bitwarden password manager ([guide](docs/guides/vaultwarden.md)) | 8000 |
+| filex | File sharing with links, file requests and accounts; WebDAV at `/dav/Files/` | 5212 |
+| Minecraft (Paper) | Minecraft Java Edition server on 64-bit phones | TCP 25565 |
+| n8n | Visual workflow automation with webhooks, schedules and API integrations | 5678 |
+| Romm | ROM library for retro games with scraping and play in the browser (64-bit phones) | 8095 |
+| Fireshare | Share game clips and videos as a browsable gallery with public links | 8010 |
+| OpenTubeX Sync | Sync server for OpenTubeX subscriptions, playlists, history and settings | 8180 |
+| YTPTube | Web interface for yt-dlp: queue, schedule and watch downloads from YouTube and other sites (64-bit phones) | 8480 |
+| opencode | AI coding agent with a web interface, reached over Tailscale HTTPS or a private domain (64-bit phones) | 4096 |
 | Wi-Fi repeater | Wi-Fi Direct network with HTTP, SOCKS5 and PAC proxies | 8282, 8283, 8284 |
 | Tailscale / Cloudflare Tunnel | Private / public remote access | Service-dependent |
 
 Nothing you turn off needs to keep running. A foreground service supervises enabled processes,
 restarts failures with backoff, and keeps logs. Start-on-boot is optional.
+
+**Logs and storage wear.** Service and install logs are written to `files/logs/` in batches
+(every few seconds, and when a service stops) rather than line by line. To spare the phone's
+flash storage further, turn on **Settings → Keep logs in memory only** on the phone or in the
+web dashboard. Then service and install output, the web (Caddy) access log, SSH session history,
+shell command history and the MCP audit log stay in memory: the Logs views and diagnostics
+report still work for the current run, but everything is lost when the server or app restarts,
+the dashboard's request log shows nothing, and no new SSH sessions or shell commands are listed. Changing the setting restarts
+only sshd (open SSH and terminal sessions drop); Caddy reloads without a restart. Logs written
+by the apps you install, and Tailscale's own log buffer, are not covered.
 
 ## How much memory and CPU each module needs
 
@@ -152,18 +253,34 @@ each module card, and the phone app on each app.
 | IPCam | 50–120 MB | medium | Only while streaming or recording. Uses more battery and warms the phone. |
 | Local AI (llama.cpp) | model size + 0.3–1 GB | high | Every core while it answers, nothing in between. A 1.5B model needs about 1.5 GB in all, a 3B model about 2.5 GB. |
 | Wake on LAN | under 1 MB | low | Runs only while sending a wake-up packet. |
+| Battery guard | under 1 MB | low | Checks the battery once a minute and sends one request when the plug has to switch. |
+| IR blaster | under 1 MB | low | Runs only while sending an infrared signal. |
 | Wi-Fi repeater | 10–30 MB | medium | Grows with the traffic of the devices on its network. |
 | Network tools | about 5 MB | low | Scans and speed tests run only when you start them. |
 | Jellyfin | 200–450 MB | high | Light when your devices play files as they are. Converting video decodes it in software and can use every core. |
+| Audiobookshelf | 115–125 MB | low | Direct playback uses little CPU. Scans and audio conversion can use more. |
 | qBittorrent | 40–150 MB | medium | Grows with the number of active torrents. Checking a finished download is busy for a moment. |
+| aria2 | 10–30 MB | low | Grows with the number of active torrents; no web page of its own to keep in memory. |
 | Prowlarr | 150–200 MB | low | Busy for a few seconds during each search. |
+| Cloudflare solver | 20–40 MB idle, 100–250 MB while checking | medium | Opens a page in this phone's WebView only while Prowlarr needs a Cloudflare check passed. |
 | Radarr | 180–300 MB | low | Busier while importing downloads or rescanning a large library. |
 | Sonarr | 200–300 MB | low | Busier while importing downloads or rescanning a large library. |
 | Jellyseerr (Seerr) | 190–300 MB | low | Mostly idle; looks up movies and shows when you browse. |
 | Home Assistant | 300–500 MB | medium | Depends on your integrations; low for most homes. |
 | Immich | 0.8–1.5 GB | high | Thumbnails and video conversion after uploads use every core, then it settles. Face and object recognition stay off. |
 | AdGuard Home | 40–100 MB | low | Bigger blocklists use more memory. |
+| Eclipse Mosquitto | 5–15 MB (estimate) | low | Depends on connected devices and queued messages. |
 | Mail (Stalwart) | 80–200 MB | low | Spam checks add a little for each message. |
+| Syncthing | 40–150 MB | medium | Grows with the number of files it keeps in sync. Scanning and hashing new or changed files keeps a core busy for a while. |
+| Vaultwarden | 30–90 MB | low | About 32 MB idle; rises briefly during Argon2 logins or vault sync. |
+| filex | 70–200 MB | medium | About 70 MB idle. After large uploads, indexing for search and making thumbnails keep a core busy for a while. |
+| Minecraft (Paper) | up to 1 GB heap + Java overhead | high | World generation raises CPU use. The Java heap is 1 GB by default; change it in the server settings. |
+| n8n | 400–650 MB | medium | About 400 MB idle; rises while running workflows and code nodes. |
+| Romm | 450–800 MB | medium | MariaDB and the Python processes stay resident; scraping a new library keeps a core busy for a while. |
+| Fireshare | 200–400 MB | medium | About 200 MB idle; making thumbnails and transcoded previews after an upload keeps a core busy for a while. |
+| OpenTubeX Sync | 20–40 MB | low | About 21 MB idle; a sync uses a little CPU for a moment. |
+| YTPTube | 150–400 MB (estimate) | medium | Mostly idle between downloads; downloading, merging and converting with ffmpeg keep a core busy while a video is processed. |
+| opencode | 200–500 MB (estimate) | medium | Mostly idle between requests; while the agent builds or indexes a project or runs commands, CPU and memory use rise. |
 
 Homedroid itself takes about 75 MB. As a rule of thumb, a phone with 3 GB of RAM runs the file
 server, Jellyfin, qBittorrent and a few small services comfortably. Add the whole media
@@ -182,9 +299,56 @@ The phone app follows your wallpaper colours on Android 12+, or uses light, dark
 black themes. An idle Overview can become a dim, drifting clock. App lock protects the phone
 interface with a PIN or biometrics.
 
+**Languages.** The phone app starts in English. Its Overview, Settings, shared chrome and app-lock
+screens are also available in Brazilian Portuguese, Arabic, Traditional Chinese (Taiwan), Spanish
+and Russian.
+Arabic uses a right-to-left layout. Choose **Settings → Language** to switch languages or follow
+the phone. English is the source catalogue and fallback. Direct Share, module search, selected module dialogs and the
+Battery guard and IR blaster pages, the Settings Diagnostics card and the "Keep logs in memory only" setting follow the browser language in English, Brazilian Portuguese, Arabic and Russian. Most of
+the dashboard, app library, widget content and in-app help remain in English. The website has
+English, Brazilian Portuguese and Russian routes; the [Traditional Chinese README](README.zh-TW.md) covers
+the shipped phone-app translation and its current limits.
+The website homepage, FAQ, and community gallery are available in English and
+Brazilian Portuguese and Russian through the language selector.
+Coverage and the translation rules are in [docs/i18n.md](docs/i18n.md).
+
 The dashboard ships inside the APK, so it works on your LAN without internet access. Pick
 sidebar, rail, top bar, split, focus or kiosk mode; choose a theme and arrange overview widgets.
 Use Ctrl/Cmd+K to jump between pages.
+
+Every menu also has its own address. Hold a menu item on a phone (or right-click it on a computer)
+and choose **Copy direct link** to bookmark that page alone, such as `http://<phone-ip>:8800/ai` or
+`http://<phone-ip>:8800/files`. A direct link opens just that menu, with **Open dashboard** to get
+back to the whole dashboard, and asks for the dashboard password like the main address. MCP keeps
+`/mcp` for AI clients, so it has no direct link.
+
+### Viewer password
+
+Set an optional second, read-only password in **Settings → Viewer password** on the dashboard, or
+**Settings → Access → Viewer password** in the phone app. Anyone who logs in with it sees a
+**View only** badge and can look at the Overview, Modules and Deployments pages, and nothing else:
+the phone refuses every other request with 403 (no terminal, files, logs, AI, MCP, cluster or any
+change), and leaves out generated logins, connection details, keys and tokens. It needs 12-128
+characters, must differ from the dashboard password, is stored only as a salted hash, shares the
+dashboard password's attempt limits, and setting or removing it signs viewers out. Scripts cannot
+use it as a bearer token.
+
+### Direct Share
+
+Open **Files & Data → Direct Share** or go straight to `http://<phone-ip>:8800/share/` on each
+device. The page lists other browsers that have it open on the same LAN. Choose a device, choose
+up to 32 files, and let the recipient accept the batch once. The LAN device list needs no
+dashboard password.
+
+The phone exchanges connection setup messages. WebRTC sends file data directly between the
+browsers on an encrypted, reliable channel. On a plain HTTP address, the browser cannot verify
+the sharing page or the other device’s identity. Use HTTP on a network you trust. You can also
+open the page over a trusted HTTPS reverse proxy or the dashboard's private Tailscale HTTPS
+address. For large transfers on iPhone or iPad, open that HTTPS address in Safari on both devices
+and keep the pages open. Safari receives to temporary browser storage, then offers a download
+for each file. Save your files before clearing the downloads. Safari's storage quota and the
+space available on the device determine the maximum size. Browsers without disk storage can
+receive up to 128 MiB per transfer.
 
 <p>
   <img src="docs/screenshots/dashboard-overview-light.png" width="440" alt="Homedroid web dashboard with top bar layout and light theme">
@@ -276,20 +440,190 @@ on removable storage are deleted when Homedroid is uninstalled. The picker expla
 FAT32 cannot hold files over 4 GB. If a drive disappears, apps wait for it instead of writing
 somewhere unexpected.
 
+Install **Syncthing** from Modules to sync folders directly between the phone and your computers
+or other phones over encrypted peer-to-peer connections, with no cloud account. Open its web UI
+on port 8384 with the generated login shown on the Syncthing card and pair devices via
+**Actions → Show ID**. New folders default to **Synced folders** (which can be moved to an SD
+card or USB drive, with permissions ignored for FAT32/exFAT); sync traffic uses port 22000 and
+local discovery uses UDP 21027.
+
+Install **filex** from Modules to share files from the phone with other people: links with a
+PIN, an expiry and a download limit, file requests for people without an account, and accounts
+of their own with per-folder access. Open its web UI on port 5212 with the initial login under
+**Connection details** on the dashboard's filex card and change that password after the first sign-in. Share links are built on filex's
+public address: set the phone's Wi-Fi address or your tunnel's in filex under **Admin →
+Settings → General → Public address**. Until it is set, a link you copy uses the address you
+opened filex at, and links filex sends by email point at `localhost`. The same files mount
+over WebDAV at `/dav/Files/` (rclone, Cyberduck, or a computer's file manager). Its **Files**
+folder can be moved to an SD card or USB drive. WebDAV sends the password with every request,
+so use it on a trusted network or through an encrypted tunnel.
+## Minecraft Java Edition
+
+Install **Minecraft (Paper)** on a 64-bit phone for a Java Edition server. Pick any Paper
+release (`1.17.1` or newer; Homedroid installs Java 17, 21 or 25 automatically), accept
+[Minecraft’s EULA](https://aka.ms/MinecraftEULA) from the module card (or set `eula=true` in the
+**Minecraft** folder under Files), and join the phone's address on TCP port 25565 from a matching
+Java Edition client. Worlds and `server.properties` stay intact across version changes. Memory,
+player limit, online authentication and server name are settings on the module card; the default
+Java heap is 1 GB. The default settings stay simple, and a collapsible **Advanced** dropdown at
+the bottom of the settings dialog holds performance presets (**Low-RAM** or **Balanced**) with a
+live load meter, view and simulation distance, the Nether, network compression, garbage collector
+and entity density, an optional texture pack with one-tap removal, and uploading, toggling or
+deleting Paper `.jar` plugins. Paper runs Bukkit, Spigot and Paper `.jar` plugins and world
+datapacks; Forge and Fabric mods need a modded client and are not supported.
+
+## Workflow automation (n8n)
+
+Install **n8n** on a 64-bit phone to build visual workflows connecting webhooks, APIs and schedules.
+Homedroid seeds the owner account before opening port 5678: get the initial login (`admin@homedroid.local`
+and the generated password) from **Connection details** on the n8n card (or **Manage** in the phone
+app) and change it under **Settings → Personal** after signing in. Use n8n on a trusted network,
+or expose it over HTTPS via **Domains** or a tunnel for public webhooks and OAuth callbacks.
+
+## Retro games (Romm) and video clips (Fireshare)
+
+Install **Romm** on a 64-bit phone to keep a ROM library with box art and metadata. It runs
+MariaDB and a cache next to the app, so leave about 2 GB free and expect the memory figure above.
+Put your games in the card's **Game library** folder (the module's `/romm/library`), one folder
+per platform, then start a scan from Romm. The first visit creates the administrator account:
+there is no default password, and port 8095 only answers on your network. Artwork and metadata
+providers (ScreenScraper, RetroAchievements, SteamGridDB, IGDB) are optional and are configured
+inside Romm.
+
+Install **Fireshare** on a 64-bit phone to share game clips and videos as a gallery with public
+links. Put the files in the card's **Video library** folder (the module's `/videos`); Homedroid
+rescans it every 15 minutes and makes thumbnails, so a long library keeps the phone busy for a
+while. Sign in as `admin` with the generated password from **Connection details** on the
+Fireshare card (or **Manage** in the phone app) and change it after the first sign-in. Shared
+links use the address you open Fireshare at, so reach it through **Domains** or a tunnel when
+people outside your network need the links. Transcoding stays off: files are served as they are.
+
+## OpenTubeX sync server
+
+Install **OpenTubeX Sync** to keep [OpenTubeX](https://github.com/OpenTubeX/OpenTubeX)
+subscriptions, playlists, watch history and settings in step across your devices on your own
+phone. In OpenTubeX, open **Settings → Accounts & sync**, turn on sync, set the server to the
+phone's address on port 8180 (for example `http://192.168.1.20:8180`) and register. OpenTubeX
+encrypts synced data with your privacy passphrase before it leaves the device, so the phone only
+stores encrypted collections. Anyone who reaches port 8180 can register an account: keep it on
+your network, or reach it over HTTPS through **Domains** or a tunnel, which pairing a device with
+a QR code also needs. The server contacts two outside services: to reject breached passwords, it
+sends the first five characters of a new password's SHA-1 hash to Have I Been Pwned, and it checks
+the channel and video details that clients submit against YouTube. The account database stays in the module's data
+folder. When an update brings database changes, the server first copies the database to
+`db.sqlite.pre-migration-<version>` next to it.
+
+## YouTube and other video downloads (YTPTube)
+
+Install **YTPTube** on a 64-bit phone for a web interface to [yt-dlp](https://github.com/yt-dlp/yt-dlp):
+paste links, pick a preset, schedule channel or playlist tasks and watch or download the results.
+Open it at the phone's address on port 8480 (for example `http://192.168.1.20:8480`). The first
+person to open it creates the administrator account, so do that right after installing; the card
+says so until you dismiss the notice. Downloads go to the **Downloads** folder, which you can move to
+a USB drive or SD card under Storage; settings and the history database stay in the module's data
+folder. YTPTube runs the yt-dlp that ships in its pinned image and never fetches a newer one when
+it starts, so starting works offline and runs only code the catalog has pinned. Sites change often,
+so yt-dlp fixes arrive when Homedroid pins a newer YTPTube image: press **Update** on the card when
+it shows one. Homedroid pins the image by digest and checks it offline, so **Up to date** means the
+image matches the catalog, not that yt-dlp is the newest release. Two upstream features are off to keep it light: the bundled YouTube token helper and the
+console. YouTube downloads that need that helper can fail, which is yt-dlp's choice, not a Homedroid
+setting. The administrator can pass any yt-dlp option, including ones that run commands, so use a
+strong password and keep the module on your network or reach it over HTTPS through **Domains** or a
+tunnel. YTPTube contacts only the sites you download from; it does not check for updates itself.
+
+## AI coding agent (opencode)
+
+Install **opencode** on a 64-bit phone for the [opencode](https://github.com/anomalyco/opencode) coding
+agent with its web interface. **It edits files and runs commands on the phone and sends your code
+to the AI provider you configure**, so treat access to it like a shell on the phone.
+
+Homedroid has no login proxy in front of module pages, so opencode's own password is the lock:
+its server refuses every request without it. Homedroid generates a long random password on install
+(sign in as `opencode`; it is under Connection details, which needs your dashboard login) and keeps
+it out of the module settings and logs. The server also listens on `127.0.0.1` only and the card
+has no Open button, so nothing on your LAN can reach it directly. Loopback alone is not a boundary:
+Tailscale, tunnels and other apps on the phone reach `127.0.0.1` too, which is why the password
+matters. Reach it over the Tailscale card's **App HTTPS addresses** set to **Tailnet** for opencode,
+or through a private domain, and never set it to **Public** (Funnel).
+
+The web interface asks for a provider and key on first use; keys stay in the module's data folder.
+Homedroid turns off opencode's free hosted models (so nothing is sent anywhere until you add a
+provider), session sharing, self-updates and timed automations. opencode still fetches its model
+list from models.dev and talks to the provider you choose. Its working folder is **Projects**
+(`/srv/opencode`), which you can move to other storage; that is where it starts, not a sandbox,
+because it runs as the module's root user inside Alpine and can reach anything Alpine can. The
+module pins one opencode release (checked against its SHA-256) and **Update** installs the release
+the catalog pins.
+
 ## Jellyfin, Immich and home automation
 
 Jellyfin and qBittorrent share the Media folder. Completed downloads appear in Jellyfin’s
 Downloads library. Add **Prowlarr, Radarr, Sonarr and Jellyseerr** and the phone runs the whole
 *arr stack: request a movie or show, and it is found, downloaded, renamed and filed in a Movies
 or Shows library in Jellyfin. Homedroid connects the apps to each other and to qBittorrent and
-Jellyfin for you. See the [media automation guide](docs/guides/media-automation.md). **Hardware transcoding is encode-side:** H.264 and HEVC use the phone’s
+Jellyfin for you. qBittorrent's Web UI login (user `admin`) is on its module card; the apps use it
+for you. See the [media automation guide](docs/guides/media-automation.md). Indexers
+that sit behind a Cloudflare check are covered [below](#indexers-behind-a-cloudflare-check).
+
+For audiobooks and podcasts, install **Audiobookshelf** from Modules on a 64-bit device. Port
+**13378** stays closed—and custom domains stay gated—until you create the initial administrator
+account using **Set up login** on the Audiobookshelf card in the Homedroid dashboard or phone app,
+after which Audiobookshelf opens on port **13378** on your network. In the Homedroid dashboard,
+open **Files → Audiobook library** and upload your books to `Audiobooks`, with one folder per
+book. In Audiobookshelf, create an audiobook library pointing at `/media/Audiobooks` and a podcast
+library pointing at `/media/Podcasts` if you need one. Add or import podcast feeds from the
+Audiobookshelf dashboard. Account settings, listening progress and metadata stay with the module
+across restarts and updates. See the
+[Audiobookshelf documentation](https://www.audiobookshelf.org/docs/) for library setup and mobile clients.
+
+**Hardware transcoding is encode-side:** H.264 and HEVC use the phone’s
 MediaCodec encoder where supported. Decoding, scaling, subtitle burn-in and HDR tone mapping
 still use software. Check your phone with your actual videos before promising it movie night.
 
 Immich backs up photos and videos, with machine learning (faces and smart search) disabled.
 Home Assistant supports network and cloud integrations; the Linux app cannot access USB
-Zigbee/Z-Wave radios or Bluetooth. IPCam offers live view, captures and motion-triggered clips.
+Zigbee/Z-Wave radios or Bluetooth. Homedroid installs **Home Assistant Core** (a Python
+environment inside Alpine) on 64-bit phones only: 32-bit ARM has no prebuilt Python wheels for
+it, so every dependency would compile on the phone. Home Assistant OS, Supervised and Container
+need a VM, Docker or a Supervisor, which an unrooted Android app cannot run, so add-ons are not available. Home Assistant
+shows an "unsupported installation method" repair notice for Core; it does not stop it from
+running, and the module's **Update** button keeps it current. IPCam offers live view, captures and motion-triggered clips.
 Camera/microphone access must be enabled from the phone, including again after a reboot.
+
+**Finish first-visit setup right away.** Jellyfin, Immich, Home Assistant, Romm and Seerr let
+whoever opens them first create the administrator account. Their module cards show a notice until
+you dismiss it: install, open the app and create your account before anyone else on your network
+can. Immich and Romm keep their job queues (Valkey) behind a generated password, and Immich's
+database requires that password on loopback too, because other apps on the phone and tailnet
+traffic reach `127.0.0.1`. **Vaultwarden** starts with open sign-up off: create your first
+account by inviting your own email in `/admin` (see the [guide](docs/guides/vaultwarden.md)).
+AdGuard Home's new configs rate-limit each client address to 100 queries per second.
+
+Install **Eclipse Mosquitto** from Modules for smart home messaging. Open **Connection details**
+on its card or **Manage** in the phone app to get the username and generated password. In Home
+Assistant's MQTT integration or another MQTT client, use the phone's LAN or Tailscale address and
+port `18830`. The broker requires authentication and keeps retained messages across restarts.
+The default MQTT listener uses plain TCP, so use it on your trusted LAN or encrypted tailnet.
+
+### Indexers behind a Cloudflare check
+
+Some indexers show a Cloudflare "checking your browser" page. Turn on **Cloudflare solver** in Modules:
+it passes the check with the phone's own WebView and is connected to Prowlarr for you as a FlareSolverr
+proxy.
+
+- Homedroid gives every Prowlarr indexer the `flaresolverr` tag, once, because Prowlarr only uses the
+  proxy for tagged indexers, and then only when a site actually shows a check.
+- An indexer you add later is tagged within about 15 seconds. One whose tag you remove stays as it is.
+
+> [!IMPORTANT]
+> **Adding a new indexer that sits behind a Cloudflare check?** Prowlarr tests it before Homedroid can
+> tag it, so the first **Save** is refused with "blocked by CloudFlare Protection". Either:
+> 1. press **Save** a second time without changing anything (it then saves), wait about 15 seconds and
+>    press **Test**; or
+> 2. type `flaresolverr` into the form's **Tags** field before the first Save, and the first test passes.
+
+Checks that need a click, and sites that block outright, still fail. More in the
+[media automation guide](docs/guides/media-automation.md#cloudflare-solver-indexers-behind-a-cloudflare-check).
 
 ## Hosting and deploying from GitHub
 
@@ -312,7 +646,7 @@ Load balancing has emulator verification, not verification across two physical p
 
 ## Local AI, MCP and databases
 
-**Local AI:** install llama.cpp and a GGUF model on a 64-bit phone. Benchmark CPU and GPU to
+**Local AI:** install llama.cpp and a GGUF model on a 64-bit phone with Android 10 or newer. Benchmark CPU and GPU to
 pick the faster; GPU support depends on drivers. Chat locally or expose the keyed,
 OpenAI-compatible API at `http://<phone-ip>:8090/v1`. Optional cloud providers and scheduled
 routines can summarize feeds, email and server health. Local inference stays on the phone;
@@ -372,9 +706,34 @@ Homedroid’s Tailscale forwards tailnet DNS port 53 to it. Set the phone as a c
 and enable Override DNS servers in Tailscale, or use a router that supports an upstream DNS
 port. AdGuard’s UI is on 3000.
 
+**Battery guard** is for a phone that never leaves its charger, which is what wears out and
+swells batteries. Android can't stop charging without root, so plug the charger into a smart
+plug and give Homedroid the two web addresses that switch it (Shelly, Tasmota, a Home Assistant
+webhook). While the server runs, the phone asks the plug to switch off at the upper level
+(80% by default) and on again at the lower one (30%). Only those two addresses are contacted,
+and redirects are not followed. The addresses can hold a token, so they stay on the phone: the
+dashboard shows only the host, and to change one you type it again. A request the plug doesn't
+answer is repeated every two minutes for as long as it takes. A plug that can't be reached
+while it is off still lets the battery run down, so prefer one on your own network. The page
+follows the browser language (English, Brazilian Portuguese, Arabic, Russian).
+
 **Wake on LAN** sends magic packets to saved computers from wherever you can reach the
 dashboard. **Network tools** run on the phone: discovery, ping, traceroute, DNS, nmap, HTTP
 checks, whois and iperf3/internet speed tests. Packet capture needs root and is not included.
+
+**IR blaster** lets a phone with an infrared emitter (many Xiaomi and some other Android phones) send
+IR codes to TVs, air conditioners and similar gear, for example from a Home Assistant automation. It is off by
+default and appears as available only when the phone reports an emitter; otherwise its card says the phone has
+no IR emitter. It uses only Android's `ConsumerIrManager` (the normal `TRANSMIT_IR` permission): no root, and no network
+calls of its own. The dashboard's **IR blaster** page shows the emitter's carrier frequencies, sends a test code and
+shows a Home Assistant snippet. From scripts and Home Assistant, `POST /api/ir/transmit` with
+`Authorization: Bearer <dashboard password>` and either `{"frequency": 38000, "pattern": [9000, 4500, 560, 560]}`
+(microseconds, alternating on and off, starting with on) or `{"pronto": "0000 006D …"}` (a learned Pronto hex code).
+`GET /api/ir` reports availability and the frequency ranges. Requests are checked strictly (frequency inside the
+emitter's ranges, or 30–60 kHz if it does not report any; 1 to 1024 values of 1 to 1,000,000 microseconds; at most 2 seconds in
+total) and sent one at a time. The page follows the browser language (English, Brazilian Portuguese, Arabic, Russian).
+This module has only been tested with unit tests and the dashboard mock; the emulator has no IR emitter, so it
+still needs a check on a phone that has one.
 
 **Cluster → Add a phone** pairs devices with a matching code. Switch phones in one dashboard,
 move apps with their data, copy files directly between phones and view every camera together.
@@ -385,7 +744,8 @@ every dashboard. General app failover is not automatic.
 
 ## Requirements and limitations
 
-- Android 10+; a 64-bit phone is recommended. Allow space for apps as well as media:
+- Android 8.0+; a 64-bit phone is recommended. Android 7.1 and older cannot install the APK and show
+  "There was a problem parsing the package". Allow space for apps as well as media:
   Jellyfin roughly 420 MB (2 GB free recommended), Immich roughly 1.6 GB and Home Assistant
   roughly 900 MB. Sizes vary as upstream packages change.
 - Linux apps use proot. System-call-heavy work, such as package installation and databases,
@@ -394,11 +754,33 @@ every dashboard. General app failover is not automatic.
   thermal status, plus CPU temperature where the phone exposes it.
 - Battery savers can stop servers. Follow setup guidance, watch heat under load, and use a
   healthy battery. Homedroid cannot add charge limiting without root.
-- Local HTTP is unencrypted. Use Tailscale or Cloudflare Tunnel for remote access.
+- The dashboard's local HTTP address is unencrypted. See [Dashboard HTTPS](#dashboard-https)
+  for encrypted remote access.
+- Remote access works because it stays in userspace. Tailscale runs with
+  `--tun=userspace-networking`, so it needs no root, no VPN slot and no TUN device. ZeroTier
+  cannot do the same: its service presents a network to the host as a TUN/TAP interface, and its
+  own manual says it must run as root unless you do not plan on joining networks. Android hands
+  a TUN device only to an app that takes the phone’s VPN slot through `VpnService`, which
+  Homedroid does not do. Alpine also stopped packaging `zerotier-one` after 3.17, and Homedroid
+  runs Alpine 3.25, so `apk add zerotier-one` has nothing to install. Use Tailscale for private
+  access or Cloudflare Tunnel for a public hostname.
 
 A phone is useful for files, media and small services. A Raspberry Pi is a better fit for
 GPIO, USB radios and an unrestricted Linux system.
 [Old phone vs Raspberry Pi](https://homedroid.seltiv.com/compare/).
+
+### Dashboard HTTPS
+
+The dashboard on port `8800` uses HTTP on the LAN. If you access Homedroid remotely,
+use one of its HTTPS options and keep the raw dashboard port off the public internet.
+
+- **Private access:** Enable MagicDNS and HTTPS Certificates in Tailscale. In the
+  Homedroid dashboard, open the Tailscale module's **Settings** and select
+  **Tailnet only** for the dashboard. Open the HTTPS address shown there from a
+  device on your tailnet.
+- **Access through your own hostname:** Use the **Cloudflare Tunnel** module's
+  setup guide in the dashboard. Configure a Cloudflare Access policy before
+  using the hostname for private services such as the camera.
 
 ## How it works
 
@@ -420,7 +802,7 @@ its child servers behind.
 nothing about you, your phone or your files anywhere. It connects to the internet only for
 features you use: downloading apps and AI models, your own tunnel, Tailscale or dynamic DNS,
 notifications you set up, and checking GitHub's public release list for updates (a plain
-request with no identifier). It turns off the usage reporting of Radarr, Sonarr and Prowlarr.
+request with no identifier). It turns off the usage reporting of Radarr, Sonarr, Prowlarr and Syncthing.
 
 SSH accepts public keys only. The dashboard has a generated password and expiring
 HttpOnly/SameSite sessions. That password also opens the web terminal, so treat it like an
@@ -428,9 +810,15 @@ SSH key. Authentication attempts are rate-limited; changing the password revokes
 
 PIN/biometric app lock protects the phone UI, and Android Keystore encrypts stored secrets.
 MCP has its own token and call audit log. Desktop command execution requires local opt-in.
-Pair only computers and cluster phones you trust. Other Android apps can reach localhost;
-qBittorrent’s localhost authentication exception exists for the `torrent` helper and for
-Radarr, Sonarr and Prowlarr. Those three ask for a login on the first visit: set it right away.
+Pair only computers and cluster phones you trust. Other Android apps can reach localhost, and
+Tailscale, Caddy and Cloudflare traffic arrives from localhost too, so qBittorrent asks for a login
+on every connection, this phone included. Its random password is on the module card (and in
+`/var/lib/qbittorrent/.homedroid-webui`); the `torrent` helper, Radarr, Sonarr and Prowlarr use
+it. Older installs get a login when qBittorrent is next updated. Radarr, Sonarr and Prowlarr create
+an initial login only if Forms authentication is
+enabled and the app has no account. Open **Connection details** on the dashboard module card,
+then change the initial password in the app's settings after signing in. Existing logins stay
+in place.
 
 See the [0.8.5 security review](docs/SECURITY-REVIEW-0.8.5.md),
 [0.9.0 security review](docs/SECURITY-REVIEW-0.9.0.md), and [Desktop security notes](desktop/README.md#security-notes).
@@ -451,8 +839,25 @@ adb install app/build/outputs/apk/release/app-arm64-v8a-release.apk
 On Windows, `tools/dev.ps1` selects already-installed project-local tools. Native build scripts accept ABI
 arguments, for example `native/build-ffmpeg.sh arm64-v8a`. To sign with your own key, copy
 `keystore.properties.example` to `keystore.properties`; otherwise local builds use the debug
-key and cannot update an official signed release. CI tags such as `v0.9.6.4-beta` publish signed
+key and cannot update an official signed release. CI tags such as `v1.2.3` publish signed
 APKs and runtime archives; the Desktop workflow publishes the companion archives.
+
+**Releasing:** download links must never point at files that don't exist yet, so the docs move
+to a release only after it is complete (four APKs, `SHA256SUMS` and the four desktop archives).
+
+1. In the release PR, run `node tools/release-docs.mjs 1.0.1 --app`. It changes only the
+   app version, not a single download link. Write `docs/releases/v1.0.1.md`, the
+   changelog entry and the README's "What's new" (the README's download section still shows the
+   previous release). Merge, then push the tag `v1.0.1`.
+2. The Release and Desktop workflows build and upload the files. Each starts the Website and
+   Release docs workflows when it is done; the website then links to the newest release that
+   has all its files (`release-docs.mjs --releases ... --any` on the copy it deploys, nothing
+   committed), and stays on the previous release until then.
+3. When the last file is uploaded, Release docs pushes the branch `docs/release-v1.0.1`
+   and prints a link to open its pull request (see the run's summary). Review and merge it: it
+   moves the README's and the website's links, labels and dates. A workflow can't open that pull
+   request or push to `main` itself. Locally, `node tools/release-docs.mjs 1.0.1` does the
+   same; it refuses (exit code 3) and changes nothing while GitHub's release is incomplete.
 
 ```sh
 ./gradlew testDebugUnitTest
@@ -469,12 +874,15 @@ The marketing site is static HTML/CSS/JS in [`site/`](site/), published by
 ## Contributing and feedback
 
 The most useful contribution is trying it on a phone and reporting what happened. Include the
-model, Android version and service log. [`tools/bench.py`](tools/bench.py) measures your device;
+model, Android version and the Diagnostics report (dashboard → Settings → Diagnostics; passwords, keys, tokens, public IP addresses, emails and device IDs are removed, but read it before you share it). [`tools/bench.py`](tools/bench.py) measures your device;
 emulator throughput is not evidence of real Wi-Fi performance.
 
+- 💬 [Ask a question](https://github.com/sudiptacmd/homedroid/discussions/categories/q-a) or chat in [GitHub Discussions](https://github.com/sudiptacmd/homedroid/discussions).
 - 🐛 [Report a bug](https://github.com/sudiptacmd/homedroid/issues/new?template=bug_report.yml).
-- 📱 [Share your phone](https://github.com/sudiptacmd/homedroid/issues/new?template=phone_report.yml).
-- 💡 [Suggest an app or feature](https://github.com/sudiptacmd/homedroid/issues/new?template=feature_request.yml).
+- 📱 [Share your phone](https://github.com/sudiptacmd/homedroid/discussions/categories/phones-benchmarks).
+- 📦 [Request a module](https://github.com/sudiptacmd/homedroid/discussions/categories/module-requests), or upvote an existing request.
+- 💡 [Suggest a feature](https://github.com/sudiptacmd/homedroid/issues/new?template=feature_request.yml).
+- 🌍 [Help translate](https://github.com/sudiptacmd/homedroid/discussions/categories/translations).
 - 🛠️ Add apps to [`apps.json`](app/src/main/assets/apps.json), fix a bug or improve the docs.
   Start with [CONTRIBUTING.md](CONTRIBUTING.md).
 

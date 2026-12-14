@@ -8,6 +8,7 @@ import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.SecureRandom
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** Where a domain (or one of its paths) sends requests, once its target is looked up. */
@@ -74,7 +75,7 @@ object DomainsCore {
             "port" -> {
                 val port = o.optInt("port", 0)
                 // Not Caddy's own port, and not the dashboard's: Caddy is a loopback client, so the
-                // dashboard would trust a Cf-Connecting-Ip header the visitor sent.
+                // dashboard would see every visitor as 127.0.0.1.
                 if (port !in 1..65535 || port in setOf(8080, 8800, 8801)) fail("Enter the local port the service listens on (not 8080, 8800 or 8801, Homedroid's own)")
                 else Result.success(JSONObject().put("type", "port").put("port", port))
             }
@@ -122,6 +123,19 @@ object DomainsCore {
     fun matchRoute(prefixes: Collection<String>, path: String): String? =
         prefixes.filter { path == it || path.startsWith("$it/") }.maxByOrNull { it.length }
 
+    /** Blocks proxying a domain/route target while a backing app still needs first-run login setup. */
+    fun pendingLoginBlock(target: JSONObject, blockedApps: List<AppDef>): Upstream.Missing? {
+        val blocked = when (target.optString("type")) {
+            "app" -> blockedApps.firstOrNull { it.id == target.optString("id") }
+            "port" -> {
+                val port = target.optInt("port", 0)
+                blockedApps.firstOrNull { it.port == port }
+            }
+            else -> null
+        } ?: return null
+        return Upstream.Missing("${blocked.name} login is not set up yet")
+    }
+
     /** A Caddyfile string token. Values are validated to contain no quotes or backslashes. */
     fun quote(s: String) = "\"" + s.replace("\"", "") + "\""
 
@@ -139,11 +153,16 @@ object DomainsCore {
      * the "web" firewall, then one site per domain on the existing :[port] listener, plain
      * HTTP since TLS ends at the tunnel or Tailscale. Everything sits in a `route` so it runs
      * in the order written: verification first, then the firewall, headers, longest path first.
+     * A null [logFile] (logs kept in memory only) keeps the snippet, which the user's Caddyfile
+     * may import too, but discards the access log instead of writing it.
      */
-    fun caddyConfig(sites: List<Site>, firewall: String?, logFile: String, port: Int = 8080): String = buildString {
+    fun caddyConfig(sites: List<Site>, firewall: String?, logFile: String?, port: Int = 8080): String = buildString {
         append("# Managed by Homedroid; changes here are overwritten. Edit domains in the dashboard.\n\n")
-        append("(homedroid-log) {\n\tlog {\n\t\toutput file ").append(quote(logFile)).append(" {\n")
-        append("\t\t\troll_size 5MiB\n\t\t\troll_keep 3\n\t\t}\n\t\tformat json\n\t}\n}\n\n")
+        if (logFile == null) append("(homedroid-log) {\n\tlog {\n\t\toutput discard\n\t}\n}\n\n")
+        else {
+            append("(homedroid-log) {\n\tlog {\n\t\toutput file ").append(quote(logFile)).append(" {\n")
+            append("\t\t\troll_size 5MiB\n\t\t\troll_keep 3\n\t\t}\n\t\tformat json\n\t}\n}\n\n")
+        }
         if (firewall != null) append("(homedroid-firewall) {\n").append(firewall).append("}\n\n")
         // For the default :8080 site in the user's Caddyfile.
         append("(homedroid-site) {\n\timport homedroid-log\n")
@@ -176,11 +195,22 @@ object DomainsCore {
         }
     }
 
+    /**
+     * Only X-Forwarded-For is trusted, and only from loopback: Cloudflare appends the visitor to it,
+     * and Caddy takes its right-most untrusted entry, so a visitor can't forge it by sending their
+     * own. Cf-Connecting-Ip is deliberately not trusted: Tailscale Serve/Funnel and every other
+     * local app also connect from 127.0.0.1 and pass a client-sent Cf-Connecting-Ip through
+     * untouched, which would let anyone pick the address the web firewall and access log see.
+     */
+    private const val CLIENT_IP_HEADERS = "\t\tclient_ip_headers X-Forwarded-For"
+
+    /** What earlier versions wrote; replaced in place by [ensureCaddyfile]. */
+    private const val OLD_CLIENT_IP_HEADERS = "client_ip_headers Cf-Connecting-Ip X-Forwarded-For"
     private val TRUSTED = listOf(
-        "\t# Added by Homedroid: the tunnel connects from this phone and names the visitor in a header.",
+        "\t# Added by Homedroid: the tunnel connects from this phone and names the visitor in X-Forwarded-For.",
         "\tservers {",
         "\t\ttrusted_proxies static 127.0.0.1/8 ::1",
-        "\t\tclient_ip_headers Cf-Connecting-Ip X-Forwarded-For",
+        CLIENT_IP_HEADERS,
         "\t}",
     )
     private val IMPORT_LINE = Regex("""import\s+(\./)?Caddyfile\.d/\*\.caddy""")
@@ -223,6 +253,10 @@ object DomainsCore {
         val lines = text.split('\n').toMutableList()
         var i = 0
         while (i < lines.size && (lines[i].isBlank() || lines[i].trim().startsWith("#"))) i++
+        // Stop trusting the forgeable Cf-Connecting-Ip in files this app wrote earlier.
+        for (j in lines.indices) {
+            if (code(lines[j]).trim() == OLD_CLIENT_IP_HEADERS) lines[j] = CLIENT_IP_HEADERS
+        }
         var globalEnd: Int
         if (i < lines.size && code(lines[i]).trim() == "{") {
             globalEnd = blockEnd(lines, i)
@@ -302,6 +336,12 @@ class Domains(
     private val managed = File(paths.etc, "Caddyfile.d/homedroid-domains.caddy")
     val accessLog = File(paths.logs, "caddy-access.log")
     private val rnd = SecureRandom()
+    private val authGateLock = Any()
+    private val gateScheduler = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "domains-auth-gate-poll").apply { isDaemon = true }
+    }
+    private var lastAuthGateKey: String? = null
+    private var pendingAuthGateKey: String? = null
     @Volatile private var applyError: String? = null
 
     @Synchronized private fun load(): MutableList<JSONObject> = try {
@@ -389,7 +429,8 @@ class Domains(
 
     private fun logs(r: Request): Response {
         val limit = (r.query["limit"]?.toIntOrNull() ?: 100).coerceIn(1, 1000)
-        val lines = tail(accessLog, 2 shl 20)
+        // Memory-only logs discard the access log, so an older file on disk would only be stale.
+        val lines = if (LogStore.memoryOnly) emptyList() else tail(accessLog, 2 shl 20)
         return Response.json(JSONObject().put("entries", JSONArray(DomainsCore.filterLogs(lines, r.query["host"], r.query["status"], limit))))
     }
 
@@ -404,12 +445,41 @@ class Domains(
         }
     } catch (_: Exception) { emptyList() }
 
-    private fun resolve(t: JSONObject): Upstream = when (t.optString("type")) {
-        "deploy" -> deploys.get(t.optString("id"))?.let { Upstream.Proxy(it.port) } ?: Upstream.Missing("The deployment ${t.optString("id")} no longer exists")
-        "app" -> apps.catalog.firstOrNull { it.id == t.optString("id") }?.let { Upstream.Proxy(it.port) } ?: Upstream.Missing("Unknown app")
-        "static" -> Upstream.Static(File(paths.www, t.optString("path")).path)
-        "port" -> Upstream.Proxy(t.optInt("port"))
-        else -> Upstream.Missing("No target")
+    private fun unconfiguredApps(): List<AppDef> =
+        apps.installed().filter { it.authSetup != null && !AppAuth.isLoginConfigured(apps, it) }
+
+    private fun resolve(t: JSONObject, blockedApps: List<AppDef>): Upstream {
+        DomainsCore.pendingLoginBlock(t, blockedApps)?.let { return it }
+        return when (t.optString("type")) {
+            "deploy" -> deploys.get(t.optString("id"))?.let { Upstream.Proxy(it.port) } ?: Upstream.Missing("The deployment ${t.optString("id")} no longer exists")
+            "app" -> apps.catalog.firstOrNull { it.id == t.optString("id") }?.let { Upstream.Proxy(it.port) } ?: Upstream.Missing("Unknown app")
+            "static" -> Upstream.Static(File(paths.www, t.optString("path")).path)
+            "port" -> Upstream.Proxy(t.optInt("port"))
+            else -> Upstream.Missing("No target")
+        }
+    }
+
+    /**
+     * Reloads Caddy in the background when any installed app enters or leaves pending login setup
+     * so managed domains never proxy unauthenticated first-run setup. Non-blocking.
+     */
+    fun syncAuthGatesAsync(force: Boolean = false) {
+        if (!file.exists() && !managed.exists()) return
+        val key = unconfiguredApps().joinToString(",") { it.id }
+        synchronized(authGateLock) {
+            if (!force && (key == lastAuthGateKey || key == pendingAuthGateKey)) return
+            pendingAuthGateKey = key
+        }
+        Thread({
+            try {
+                apply()
+            } catch (_: Exception) {
+            } finally {
+                synchronized(authGateLock) {
+                    if (pendingAuthGateKey == key) pendingAuthGateKey = null
+                }
+            }
+        }, "domains-auth-gate").apply { isDaemon = true; start() }
     }
 
     /**
@@ -418,27 +488,34 @@ class Domains(
      * changed, so it is cheap to call at startup. Called by [Firewall] for web rules too.
      */
     @Synchronized fun apply(): String? {
+        val blocked = unconfiguredApps()
+        val authGateKey = blocked.joinToString(",") { it.id }
         val sites = load().map { d ->
             val h = d.optJSONObject("headers") ?: JSONObject()
             val rs = d.optJSONArray("routes") ?: JSONArray()
             Site(
                 d.getString("host"), d.getString("token"),
                 h.keys().asSequence().associateWith { h.getString(it) },
-                (0 until rs.length()).map { rs.getJSONObject(it) }.map { Triple(it.getString("path"), it.optBoolean("strip"), resolve(it.getJSONObject("target"))) },
-                resolve(d.getJSONObject("target")),
+                (0 until rs.length()).map { rs.getJSONObject(it) }.map { Triple(it.getString("path"), it.optBoolean("strip"), resolve(it.getJSONObject("target"), blocked)) },
+                resolve(d.getJSONObject("target"), blocked),
             )
         }
-        val config = DomainsCore.caddyConfig(sites, FirewallCore.caddyRules(firewall()), accessLog.path)
+        val config = DomainsCore.caddyConfig(sites, FirewallCore.caddyRules(firewall()), accessLog.path.takeUnless { LogStore.memoryOnly })
         val oldConfig = managed.takeIf { it.exists() }?.readText()
         val oldCaddyfile = paths.caddyfile.takeIf { it.exists() }?.readText() ?: return "There's no Caddyfile yet"
         val caddyfile = DomainsCore.ensureCaddyfile(oldCaddyfile)
-        if (config == oldConfig && caddyfile == oldCaddyfile) return null
+        if (config == oldConfig && caddyfile == oldCaddyfile) {
+            synchronized(authGateLock) { lastAuthGateKey = authGateKey }
+            return null
+        }
         managed.parentFile?.mkdirs()
         if (!writeDurably(managed, config.toByteArray()) || !writeDurably(paths.caddyfile, caddyfile.toByteArray())) return "Couldn't write the Caddy config"
         val error = loadIntoCaddy(caddyfile != oldCaddyfile)
         if (error != null) {
             if (oldConfig != null) writeDurably(managed, oldConfig.toByteArray()) else managed.delete()
             writeDurably(paths.caddyfile, oldCaddyfile.toByteArray())
+        } else {
+            synchronized(authGateLock) { lastAuthGateKey = authGateKey }
         }
         applyError = error
         return error
@@ -452,7 +529,7 @@ class Domains(
     private fun loadIntoCaddy(caddyfileChanged: Boolean): String? {
         val caddy = ServerService.supervisor?.daemons?.firstOrNull { it.spec.name == "caddy" }
         val running = caddy != null && caddy.state == Supervisor.State.RUNNING
-        if (running && caddy(listOf("reload", "--config", paths.caddyfile.path, "--adapter", "caddyfile")) == null) return null
+        if (running && caddy(listOf("reload", "--config", paths.caddyfile.path, "--adapter", "caddyfile", "--address", CaddyConfigCore.cliAddress(paths.caddyAdminSocket.path))) == null) return null
         val error = caddy(listOf("adapt", "--config", paths.caddyfile.path, "--adapter", "caddyfile"))
         if (error == null && running) caddy!!.restart()
         Jobs.line(if (error == null) "Domains: Caddy config updated${if (caddyfileChanged) " (Caddyfile now imports Caddyfile.d)" else ""}" else "Domains: Caddy rejected the config: $error")
@@ -463,6 +540,7 @@ class Domains(
     private fun caddy(args: List<String>): String? = try {
         val pb = ProcessBuilder(listOf(paths.exe("caddy")) + args).directory(paths.home).redirectErrorStream(true)
         pb.environment().putAll(paths.env())
+        pb.environment().putAll(CaddyConfigCore.env(paths.caddyAdminSocket.path))
         val p = pb.start()
         val out = StringBuilder()
         val reader = Thread { p.inputStream.bufferedReader().forEachLine { if (out.length < 8192) out.append(it).append('\n') } }.apply { isDaemon = true; start() }
@@ -475,10 +553,31 @@ class Domains(
         }
     } catch (e: Exception) { e.message ?: "Couldn't run caddy" }
 
-    /** Refreshes the managed config in the background, if the feature has been used. */
+    /** Synchronously applies domain auth gates when managed domains are in use; null on success or unused. */
+    fun syncGatesNow(): String? {
+        if (!managed.exists() && !file.exists()) return null
+        return apply()
+    }
+
+    /** Reconciles domain auth gates in the background when app login state changes outside dashboard API calls. */
+    private fun syncAuthGatesIfChanged() {
+        if (!file.exists() && !managed.exists()) return
+        val key = unconfiguredApps().joinToString(",") { it.id }
+        val changed = synchronized(authGateLock) { key != lastAuthGateKey && key != pendingAuthGateKey }
+        if (changed) apply()
+    }
+
+    /** Refreshes the managed config in the background and reconciles login gates periodically. */
     fun start() {
+        gateScheduler.scheduleWithFixedDelay({
+            runCatching { syncAuthGatesIfChanged() }
+        }, 5, 5, TimeUnit.SECONDS)
         if (!managed.exists() && !file.exists()) return
         Thread({ runCatching { apply() } }, "domains-apply").apply { isDaemon = true; start() }
+    }
+
+    fun stop() {
+        gateScheduler.shutdownNow()
     }
 
     private fun hex(n: Int) = ByteArray(n).also(rnd::nextBytes).joinToString("") { "%02x".format(it) }

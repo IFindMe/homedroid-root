@@ -20,6 +20,14 @@ class AuthSecurityTest {
         assertTrue(auth.password("peer") { true }.accepted)
     }
 
+    @Test fun tunnelVisitorsAreBucketedSeparatelyUntilTheAccountCap() {
+        val auth = AuthSecurity()
+        repeat(5) { auth.password("cf:203.0.113.9") { false } }
+        assertTrue(auth.password("cf:203.0.113.9") { true }.retrySeconds > 0)
+        assertTrue("another visitor is not locked out", auth.password("cf:203.0.113.10") { true }.accepted)
+        assertTrue("the panel is not locked out", auth.password("panel") { true }.accepted)
+    }
+
     @Test fun rotatingAddressesCannotBypassAccountBudget() {
         val auth = AuthSecurity()
         repeat(49) { assertEquals(0L, auth.password("peer$it") { false }.retrySeconds) }
@@ -64,6 +72,56 @@ class AuthSecurityTest {
         auth.logout(last)
         assertFalse(auth.session(last))
         assertFalse(auth.session("bad-cookie"))
+    }
+
+    @Test fun viewerSessionsAreARoleOfTheirOwnAndNeverPassAsAdmin() {
+        var now = 1000L
+        var saved = "{}"
+        var auth = AuthSecurity(clock = { now }, persist = { saved = it })
+        val viewer = auth.newViewerSession()
+        val admin = auth.newSession()
+        assertTrue(auth.viewerSession(viewer))
+        assertFalse("a viewer token is not an admin session", auth.session(viewer))
+        assertTrue(auth.session(admin))
+        assertFalse("an admin token is not a viewer session", auth.viewerSession(admin))
+        assertFalse(auth.viewerSession(null))
+        assertFalse(auth.viewerSession("not-a-token"))
+        auth = AuthSecurity(saved, clock = { now })
+        assertTrue("viewer sessions persist", auth.viewerSession(viewer))
+        now += AuthSecurity.SESSION_MS + 1
+        assertFalse("and expire", auth.viewerSession(viewer))
+    }
+
+    @Test fun revokingViewersKeepsAdminSessionsAndAdminRevokeKeepsViewers() {
+        val auth = AuthSecurity()
+        val viewer = auth.newViewerSession()
+        val admin = auth.newSession()
+        auth.revokeSessions()
+        assertFalse(auth.session(admin))
+        assertTrue("changing the admin password leaves viewers signed in", auth.viewerSession(viewer))
+        val admin2 = auth.newSession()
+        auth.revokeViewerSessions()
+        assertFalse(auth.viewerSession(viewer))
+        assertTrue(auth.session(admin2))
+    }
+
+    @Test fun logoutEndsEitherRoleAndViewersCannotEvictAdmins() {
+        val auth = AuthSecurity()
+        val admin = auth.newSession()
+        val viewer = auth.newViewerSession()
+        auth.logout(viewer)
+        assertFalse(auth.viewerSession(viewer))
+        assertTrue(auth.session(admin))
+        repeat(40) { auth.newViewerSession() }
+        assertTrue("viewer logins have their own cap", auth.session(admin))
+        auth.logout(admin)
+        assertFalse(auth.session(admin))
+    }
+
+    @Test fun viewerAndAdminPasswordsShareOneAttemptBudget() {
+        val auth = AuthSecurity()
+        repeat(5) { auth.password("peer") { false } }
+        assertTrue("a correct viewer password is blocked too", auth.password("peer") { fail("must not verify"); true }.retrySeconds > 0)
     }
 
     @Test fun browserWritesNeedHeaderAndWebsocketsNeedOrigin() {

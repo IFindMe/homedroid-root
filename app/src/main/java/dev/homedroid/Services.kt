@@ -3,9 +3,6 @@ package dev.homedroid
 import android.content.Context
 import java.io.File
 
-/** A daemon to supervise: its argv, extra environment and, if not the home folder, its working directory. */
-class Spec(val name: String, val command: List<String>, val env: Map<String, String> = emptyMap(), val workdir: File? = null)
-
 object Services {
     private const val WAIT_FOR_DIR =
         "[ -d \"\$1\" ] && [ -w \"\$1\" ] || " +
@@ -31,6 +28,7 @@ object Services {
         val binds = svc.binds.map { (host, guest) ->
             val path = when {
                 host == "@storage" -> storageDir ?: File(apps.dataDir(app), "storage").path
+                host == "@helpers" -> alpine.helpersDir.path
                 host.startsWith("@data/") -> File(apps.dataDir(app), host.removePrefix("@data/")).path
                 else -> host
             }
@@ -48,7 +46,7 @@ object Services {
         return Spec("${app.id}-${svc.name}", waitFor(storageDir.takeIf { usesStorage }, command), procEnv)
     }
 
-    fun enabled(ctx: Context, p: Paths, c: Config): List<Spec> = buildList {
+    fun enabled(ctx: Context, p: Paths, c: Config, skipAppIds: Set<String> = emptySet()): List<Spec> = buildList {
         // sshd also serves the dashboard's terminal, so it runs even with SSH off: then it only
         // listens on loopback, on a port picked by the system.
         add(
@@ -62,7 +60,7 @@ object Services {
                     "-hostkey", p.hostKey.path,
                     "-authorized-keys", p.authorizedKeys.path,
                     "-home", p.home.path,
-                    "-session-log", p.sessionLog.path,
+                ) + LogStoreCore.sshdSessionLogArgs(p.sessionLog.path, c.memoryOnlyLogs) + listOf(
                     "-terminal-listen", "127.0.0.1:${Terminal.port(c.sshPort)}",
                 ),
                 mapOf("HOMEDROID_TERMINAL_TOKEN" to Terminal.token),
@@ -71,12 +69,13 @@ object Services {
         if (c.webEnabled) add(
             Spec(
                 "caddy",
-                listOf(
+                CaddyConfigCore.launch(p.caddyAdminSocket.path, listOf(
                     "/system/bin/sh", "-c",
                     "pkill -x libcaddy.so 2>/dev/null || true; exec \"\$@\"",
                     "sh",
                     p.exe("caddy"), "run", "--config", p.caddyfile.path, "--adapter", "caddyfile",
-                ),
+                )),
+                CaddyConfigCore.env(p.caddyAdminSocket.path),
             )
         )
         if (c.tunnelToken.isNotEmpty() && !c.isDisabled("tunnel")) add(
@@ -107,7 +106,7 @@ object Services {
             RootManager.dockerDaemonSpec(ctx, alpine)?.let(::add)
             val procEnv = alpine.processEnv()
             val apps = Apps(ctx, p)
-            for (app in apps.installed().filterNot { c.isDisabled(it.id) }) {
+            for (app in apps.installed().filterNot { c.isDisabled(it.id) || it.id in skipAppIds }) {
                 val dir = app.storagePath?.let { c.storageDir(app) }
                 if (app.services.isEmpty()) {
                     val binds = if (dir != null) listOf(dir to app.storagePath!!) else emptyList()

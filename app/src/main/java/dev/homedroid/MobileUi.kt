@@ -48,6 +48,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import java.util.Locale
 
 /** Button styles, in order of emphasis. */
 enum class ButtonKind { Filled, Tonal, Outlined, Text, Danger, DangerText }
@@ -58,6 +59,23 @@ enum class Haptic { Confirm, Reject, ToggleOn, ToggleOff, Tick }
 
 /** What sits at the end of a list row. */
 enum class Trailing { None, Chevron, External }
+
+/**
+ * Per-app language without AppCompat: a screen is built on a context whose configuration
+ * carries the chosen locale, so every `getString` and layout inflation uses it.
+ * "Follow the phone" returns the base context untouched, except Arabic phones (Western digits)
+ * and Chinese phones (the zh-TW catalogue or English fallback; see [LocaleCore.followed]).
+ */
+object AppLocale {
+    fun wrap(base: Context, pref: String): Context {
+        val tag = LocaleCore.tag(pref) ?: LocaleCore.followed(Locale.getDefault()) ?: return base
+        val locale = Locale.forLanguageTag(tag)
+        val config = Configuration()
+        config.setLocale(locale)
+        config.setLayoutDirection(locale)
+        return base.createConfigurationContext(config)
+    }
+}
 
 /**
  * Homedroid's native design system: Material 3 (Expressive) components built from framework
@@ -126,16 +144,39 @@ class MobileUi(val activity: Activity) {
         }
     }
 
+    /** True when the screen is laid out right to left (Arabic). */
+    val rtl: Boolean get() = activity.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+    /** Turns the "chevron right" icon into one that points back: left in LTR, right in RTL. */
+    val backRotation: Float get() = if (rtl) 0f else 180f
+
     fun column() = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     fun row() = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; isBaselineAligned = false }
 
     fun TextView.style(s: TypeStyle) {
         textSize = s.size; typeface = s.typeface; letterSpacing = s.tracking
-        lineHeight = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, s.line, resources.displayMetrics).toInt()
+        val lh = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, s.line, resources.displayMetrics).toInt()
+        // Android 8 has no setLineHeight; it does the same thing with extra line spacing.
+        if (Build.VERSION.SDK_INT >= 28) lineHeight = lh
+        else paint.getFontMetricsInt(null).let { if (lh != it) setLineSpacing((lh - it).toFloat(), 1f) }
     }
 
-    fun text(value: CharSequence, style: TypeStyle = TypeStyle.BodyMedium, color: Int = p.onSurface) = TextView(activity).apply {
+    fun text(value: CharSequence, style: TypeStyle = TypeStyle.BodyMedium, color: Int = p.onSurface) : TextView = UiText(activity, rtl).apply {
         text = value; style(style); setTextColor(color)
+    }
+
+    /**
+     * Text that, on a right-to-left screen, aligns by the screen and not by its own content:
+     * "2.5 GB" or an address would otherwise sit at the left edge among Arabic labels. A view
+     * given a horizontal gravity of its own (centred, end) keeps it.
+     */
+    private class UiText(context: Context, private val rtl: Boolean) : TextView(context) {
+        init { align() }
+        override fun setGravity(gravity: Int) { super.setGravity(gravity); align() }
+        private fun align() {
+            if (!rtl) return
+            val horizontal = gravity and Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK
+            textAlignment = if (horizontal == Gravity.START) View.TEXT_ALIGNMENT_VIEW_START else View.TEXT_ALIGNMENT_GRAVITY
+        }
     }
 
     fun icon(icon: Icon, color: Int = p.onSurfaceVariant, sizeDp: Int = 24) = IconView(activity, icon, color).apply {
@@ -196,7 +237,7 @@ class MobileUi(val activity: Activity) {
             clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
         }
         activity.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
-        if (Build.VERSION.SDK_INT < 33) snackbar("$label copied", host = host)
+        if (Build.VERSION.SDK_INT < 33) snackbar(activity.getString(R.string.common_copied, label), host = host)
     }
 
     /** Fades and lifts the children of [container] in, one after another. */
@@ -243,8 +284,10 @@ class MobileUi(val activity: Activity) {
         }
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = navColor
-        window.isNavigationBarContrastEnforced = false
-        window.isStatusBarContrastEnforced = false
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
     }
 
     private var topBar: LinearLayout? = null
@@ -253,7 +296,7 @@ class MobileUi(val activity: Activity) {
     private var bottomInset = 0
 
     /** A compact top bar, scrolling content and optional bottom navigation. */
-    fun page(selected: String? = null, title: String? = null, subtitle: String? = null, back: Boolean = false, maxWidth: Int = 720): LinearLayout {
+    fun page(selected: Class<out Activity>? = null, title: String? = null, subtitle: String? = null, back: Boolean = false, maxWidth: Int = 720): LinearLayout {
         applyWindow()
         activity.window.setBackgroundDrawable(ColorDrawable(p.background))
         val shell = column().apply { setBackgroundColor(p.background) }
@@ -269,9 +312,9 @@ class MobileUi(val activity: Activity) {
         val small: TextView? = title?.let { text(it, TypeStyle.TitleLarge) }
         if (title != null && small != null) {
             val bar = row().apply { minimumHeight = dp(56); setPadding(dp(4), 0, dp(4), 0) }
-            if (back) bar.addView(iconButton(Icon.ChevronRight, "Back") { activity.finish() }.apply { rotation = 180f })
+            if (back) bar.addView(iconButton(Icon.ChevronRight, activity.getString(R.string.common_back)) { activity.finish() }.apply { rotation = backRotation })
             else bar.addView(View(activity), LinearLayout.LayoutParams(dp(12), 1))
-            small.apply { isAccessibilityHeading = true; setPadding(0, dp(Space.SM), 0, dp(Space.SM)) }
+            small.apply { if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true; setPadding(0, dp(Space.SM), 0, dp(Space.SM)) }
             bar.addView(small, lp(0, -2, 1f, start = 4))
             topActions = row().also { bar.addView(it) }
             topBar = bar
@@ -293,11 +336,11 @@ class MobileUi(val activity: Activity) {
         }
 
         if (selected != null) {
-            val tabs = listOf(Triple("Overview", Icon.Home, MainActivity::class.java), Triple("Modules", Icon.Apps, AppsActivity::class.java),
-                Triple("Settings", Icon.Settings, SettingsActivity::class.java))
+            val tabs = listOf(Triple(activity.getString(R.string.nav_overview), Icon.Home, MainActivity::class.java), Triple("Modules", Icon.Apps, AppsActivity::class.java),
+                Triple(activity.getString(R.string.nav_settings), Icon.Settings, SettingsActivity::class.java))
             val bar = row().apply { setBackgroundColor(p.surfaceContainer); setPadding(dp(8), dp(4), dp(8), dp(4)) }
             for ((name, icon, target) in tabs) {
-                val on = name == selected
+                val on = target == selected
                 val item = column().apply {
                     gravity = Gravity.CENTER_HORIZONTAL; minimumHeight = dp(56)
                     val pill = FrameLayout(activity).apply {
@@ -311,7 +354,7 @@ class MobileUi(val activity: Activity) {
                         pill.animate().scaleX(1f).setDuration(Motion.LONG).setInterpolator(Motion.emphasized).start()
                     }
                     addView(text(name, TypeStyle.LabelMedium, if (on) p.onSurface else p.onSurfaceVariant).apply {
-                        gravity = Gravity.CENTER; if (on) typeface = android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, 700, false)
+                        gravity = Gravity.CENTER; if (on) typeface = weighted(android.graphics.Typeface.SANS_SERIF, 700)
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     }, lp(-2, -2, top = 4))
                     contentDescription = name; isSelected = on; isFocusable = true; isClickable = true
@@ -357,7 +400,7 @@ class MobileUi(val activity: Activity) {
     /** A list section title, aligned with the rows' content. */
     fun header(title: String, supporting: String? = null): LinearLayout = column().apply {
         setPadding(dp(Space.MD), dp(Space.MD), dp(Space.MD), dp(Space.XS))
-        addView(text(title, TypeStyle.TitleSmall, p.primary).apply { isAccessibilityHeading = true })
+        addView(text(title, TypeStyle.TitleSmall, p.primary).apply { if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true })
         if (supporting != null) addView(text(supporting, TypeStyle.BodySmall, p.onSurfaceVariant), lp(top = 2))
     }
 
@@ -452,7 +495,7 @@ class MobileUi(val activity: Activity) {
         }
         end.addView(valueText, lp(-2, -2, start = Space.SM))
         when (trailing) {
-            Trailing.Chevron -> end.addView(icon(Icon.ChevronRight, p.onSurfaceVariant, 20), lp(dp(20), dp(20), start = Space.XS))
+            Trailing.Chevron -> end.addView(icon(Icon.ChevronRight, p.onSurfaceVariant, 20).apply { if (rtl) rotation = 180f }, lp(dp(20), dp(20), start = Space.XS))
             Trailing.External -> end.addView(icon(Icon.OpenExternal, p.onSurfaceVariant, 18), lp(dp(18), dp(18), start = Space.SM))
             Trailing.None -> {}
         }
@@ -486,7 +529,7 @@ class MobileUi(val activity: Activity) {
     /** A row whose whole area toggles an M3 switch; announced as a switch with its state. */
     fun switchRow(icon: Icon?, title: String, supporting: String?, checked: Boolean, changed: (Boolean) -> Unit): SwitchRow {
         val r = listRow(icon, title, supporting, Trailing.None)
-        r.view.setPadding(r.view.paddingLeft, r.view.paddingTop, dp(Space.LG), r.view.paddingBottom)
+        r.view.setPaddingRelative(r.view.paddingStart, r.view.paddingTop, dp(Space.LG), r.view.paddingBottom)
         val toggle = M3Switch(activity, p)
         r.end.addView(toggle, lp(-2, -2, start = Space.MD))
         val sw = SwitchRow(r, toggle, changed)
@@ -522,7 +565,13 @@ class MobileUi(val activity: Activity) {
     fun iconButton(icon: Icon, description: String, tonal: Boolean = false, color: Int? = null, action: () -> Unit): FrameLayout =
         FrameLayout(activity).apply {
             val fg = color ?: if (tonal) p.onSecondaryContainer else p.onSurfaceVariant
-            val circle = InsetDrawable(oval(if (tonal) p.secondaryContainer else Color.TRANSPARENT), dp(4))
+            // A visible ring when a D-pad, keyboard or remote moves focus here.
+            val rest = oval(if (tonal) p.secondaryContainer else Color.TRANSPARENT)
+            val focusRing = oval(p.alpha(p.primary, 0.12f)).apply { setStroke(dp(2), p.primary) }
+            val circle = InsetDrawable(StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_focused), focusRing)
+                addState(intArrayOf(), rest)
+            }, dp(4))
             background = RippleDrawable(ColorStateList.valueOf(p.alpha(fg, 0.12f)), circle, InsetDrawable(oval(Color.WHITE), dp(4)))
             addView(IconView(activity, icon, fg), FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
             layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
@@ -545,8 +594,9 @@ class MobileUi(val activity: Activity) {
 
     private fun paintSegment(t: TextView, i: Int, n: Int, on: Boolean) {
         val r = Shape.FULL
-        val left = if (i == 0) r else 0
-        val right = if (i == n - 1) r else 0
+        // The first segment sits at the start edge, which is the right one in RTL.
+        val left = if (i == (if (rtl) n - 1 else 0)) r else 0
+        val right = if (i == (if (rtl) 0 else n - 1)) r else 0
         fun seg(color: Int) = GradientDrawable().apply {
             setColor(color)
             val l = dpf(left.toFloat()); val rr = dpf(right.toFloat())
@@ -584,7 +634,7 @@ class MobileUi(val activity: Activity) {
     /** An assist chip: 32 dp tall inside a 48 dp touch target. */
     fun chip(label: String, icon: Icon? = null, action: () -> Unit): TextView = TextView(activity).apply {
         text = label; style(TypeStyle.LabelLarge); setTextColor(p.onSurface); gravity = Gravity.CENTER_VERTICAL
-        minHeight = dp(48); setPadding(dp(if (icon != null) 8 else 16), 0, dp(16), 0)
+        minHeight = dp(48); setPaddingRelative(dp(if (icon != null) 8 else 16), 0, dp(16), 0)
         val inset = dp(8)
         background = RippleDrawable(ColorStateList.valueOf(p.alpha(p.onSurface, 0.12f)),
             InsetDrawable(shape(Color.TRANSPARENT, Shape.SM, p.outlineVariant), 0, inset, 0, inset),
@@ -633,7 +683,7 @@ class MobileUi(val activity: Activity) {
     fun pill(value: String = "", tone: Tone = Tone.Neutral): Pill {
         val bg = shape(containerOf(tone), Shape.FULL)
         val dot = oval(accentOf(tone))
-        val v = row().apply { background = bg; setPadding(dp(10), dp(4), dp(12), dp(4)) }
+        val v = row().apply { background = bg; setPaddingRelative(dp(10), dp(4), dp(12), dp(4)) }
         v.addView(View(activity).apply { background = dot; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, lp(dp(8), dp(8), end = 6))
         val label = text(value, TypeStyle.LabelMedium, onContainerOf(tone)).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
         v.addView(label)
@@ -796,10 +846,11 @@ class MobileUi(val activity: Activity) {
             setText(value); style(TypeStyle.BodyLarge); setTextColor(p.onSurface); setHintTextColor(p.alpha(p.onSurfaceVariant, 0.7f))
             if (hint != null) this.hint = hint
             background = fieldBackground(false)
-            setPadding(dp(Space.LG), dp(14), dp(if (secret) 52 else Space.LG), dp(14))
+            setPaddingRelative(dp(Space.LG), dp(14), dp(if (secret) 52 else Space.LG), dp(14))
             minHeight = dp(56)
             highlightColor = p.alpha(p.primary, 0.3f)
-            textCursorDrawable = GradientDrawable().apply { setColor(p.primary); setSize(dp(2), dp(20)) }
+            // Android 9 keeps the theme's cursor: it can only be set from XML there.
+            if (Build.VERSION.SDK_INT >= 29) textCursorDrawable = GradientDrawable().apply { setColor(p.primary); setSize(dp(2), dp(20)) }
             inputType = when {
                 secret && numeric -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
                 secret -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -821,15 +872,21 @@ class MobileUi(val activity: Activity) {
             frame.addView(edit, FrameLayout.LayoutParams(-1, -2))
             var shown = false
             lateinit var eye: FrameLayout
-            eye = iconButton(Icon.Eye, "Show $label".lowercase().replaceFirstChar { it.uppercase() }) {
+            eye = iconButton(Icon.Eye, activity.getString(R.string.common_show_field, label.lowercase())) {
                 shown = !shown
                 val at = edit.selectionEnd
                 edit.transformationMethod = if (shown) null else PasswordTransformationMethod.getInstance()
                 edit.setSelection(at.coerceIn(0, edit.length()))
-                eye.contentDescription = (if (shown) "Hide " else "Show ") + label.lowercase()
+                eye.contentDescription = activity.getString(if (shown) R.string.common_hide_field else R.string.common_show_field, label.lowercase())
                 (eye.getChildAt(0) as IconView).alpha = if (shown) 1f else 0.7f
             }
             frame.addView(eye, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(4) })
+            // The eye overlaps the field, so geometric focus search cannot reach it: wire it by id so a
+            // D-pad (Right at the end of the text, or Left in RTL) lands on it. The keyboard's Next key
+            // keeps moving to the next field (the eye is not focusable in touch mode).
+            eye.id = View.generateViewId()
+            if (rtl) edit.nextFocusLeftId = eye.id else edit.nextFocusRightId = eye.id
+            if (rtl) eye.nextFocusRightId = edit.id else eye.nextFocusLeftId = edit.id
             box.addView(frame, lp())
         } else box.addView(edit, lp())
         val support = text(supporting.orEmpty(), TypeStyle.BodySmall, p.onSurfaceVariant).apply { visibility = if (supporting == null) View.GONE else View.VISIBLE }
@@ -852,6 +909,8 @@ class MobileUi(val activity: Activity) {
         val body = column()
         private val inner = column()
         private var closing = false
+        /** Set false while an in-flight mutation must complete before closing or re-opening the sheet. */
+        var dismissible = true
         /** Space under the sheet's content (navigation bar or keyboard), for its snackbars. */
         val bottomOffset get() = panel.paddingBottom
         var onClosed: (() -> Unit)? = null
@@ -860,22 +919,26 @@ class MobileUi(val activity: Activity) {
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
             scrim.setBackgroundColor(p.alpha(Color.BLACK, 0.45f)); scrim.alpha = 0f
             scrim.setOnClickListener { close() }
+            // A tap outside closes the sheet, but a D-pad or remote must start on the sheet's content:
+            // a clickable view is focusable by default, and the scrim would take focus and close on Enter.
+            scrim.isFocusable = false
             scrim.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             frame.addView(scrim, FrameLayout.LayoutParams(-1, -1))
 
             panel.background = corners(p.surfaceLow, Shape.XL, 0)
             panel.isClickable = true
+            panel.isFocusable = false // clickable only to keep taps from reaching the scrim
             val handleZone = FrameLayout(activity).apply {
                 addView(View(activity).apply { background = shape(p.alpha(p.onSurfaceVariant, 0.4f), Shape.FULL) },
                     FrameLayout.LayoutParams(dp(32), dp(4), Gravity.CENTER))
-                contentDescription = "Close sheet"; isClickable = true; isFocusable = true
+                contentDescription = activity.getString(R.string.common_close_sheet); isClickable = true; isFocusable = true
                 role(this, "android.widget.Button")
                 setOnClickListener { close() }
             }
             dragToClose(handleZone)
             panel.addView(handleZone, lp(-1, dp(36)))
             inner.setPadding(dp(Space.XXL), 0, dp(Space.XXL), dp(Space.XL))
-            if (title != null) inner.addView(text(title, TypeStyle.HeadlineSmall).apply { isAccessibilityHeading = true }, lp(top = Space.XS))
+            if (title != null) inner.addView(text(title, TypeStyle.HeadlineSmall).apply { if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true }, lp(top = Space.XS))
             if (subtitle != null) inner.addView(text(subtitle, TypeStyle.BodyMedium, p.onSurfaceVariant), lp(top = Space.SM))
             inner.addView(body, lp(top = if (title != null || subtitle != null) Space.SM else 0))
             panel.addView(ScrollView(activity).apply { addView(inner); isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS }, lp())
@@ -921,8 +984,9 @@ class MobileUi(val activity: Activity) {
             var moved = false
             handle.setOnTouchListener { v, e ->
                 when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> { startY = e.rawY; moved = false; true }
+                    MotionEvent.ACTION_DOWN -> { if (!dismissible) return@setOnTouchListener false; startY = e.rawY; moved = false; true }
                     MotionEvent.ACTION_MOVE -> {
+                        if (!dismissible) return@setOnTouchListener false
                         val dy = (e.rawY - startY).coerceAtLeast(0f)
                         if (dy > dp(4)) moved = true
                         panel.translationY = dy
@@ -931,7 +995,7 @@ class MobileUi(val activity: Activity) {
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         if (!moved && e.actionMasked == MotionEvent.ACTION_UP) v.performClick()
-                        else if (panel.translationY > panel.height * 0.25f) close()
+                        else if (dismissible && panel.translationY > panel.height * 0.25f) close()
                         else { panel.animate().translationY(0f).setDuration(Motion.MEDIUM).setInterpolator(Motion.emphasized).start(); scrim.animate().alpha(1f).start() }
                         true
                     }
@@ -941,18 +1005,18 @@ class MobileUi(val activity: Activity) {
         }
 
         /** Primary and secondary actions; [primary] returns true to close the sheet. */
-        fun actions(primary: String, kind: ButtonKind = ButtonKind.Filled, secondary: String? = "Cancel", onPrimary: () -> Boolean) {
+        fun actions(primary: String, kind: ButtonKind = ButtonKind.Filled, secondary: String? = activity.getString(R.string.common_cancel), onPrimary: () -> Boolean) {
             val r = row().apply { gravity = Gravity.END }
             if (secondary != null) r.addView(button(secondary, ButtonKind.Text) { close() }, lp(0, -2, 1f, end = Space.SM))
             r.addView(button(primary, kind) {
-                val ok = try { onPrimary() } catch (e: Exception) { this@MobileUi.snackbar(e.message ?: "Something went wrong", host = frame); false }
+                val ok = try { onPrimary() } catch (e: Exception) { this@MobileUi.snackbar(e.message ?: activity.getString(R.string.common_something_wrong), host = frame); false }
                 if (ok) close()
             }, lp(0, -2, 1f))
             inner.addView(r, lp(top = Space.XXL))
         }
 
         /** A single full-width "Done". */
-        fun done(label: String = "Done") {
+        fun done(label: String = activity.getString(R.string.common_done)) {
             inner.addView(button(label, ButtonKind.Tonal) { close() }.apply { }, lp(top = Space.XXL))
         }
 
@@ -975,7 +1039,7 @@ class MobileUi(val activity: Activity) {
         }
 
         fun close() {
-            if (closing) return
+            if (closing || !dismissible) return
             closing = true
             if (!Motion.enabled()) { dialog.dismiss(); return }
             scrim.animate().alpha(0f).setDuration(Motion.MEDIUM).start()
@@ -1032,7 +1096,7 @@ class MobileUi(val activity: Activity) {
             s.body.addView(CheckBox(activity).apply {
                 text = label; style(TypeStyle.BodyLarge); setTextColor(p.onSurface)
                 buttonTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(p.primary, p.onSurfaceVariant))
-                minHeight = dp(48); setPadding(dp(Space.SM), dp(Space.SM), 0, dp(Space.SM))
+                minHeight = dp(48); setPaddingRelative(dp(Space.SM), dp(Space.SM), 0, dp(Space.SM))
                 setOnCheckedChangeListener { _, on -> state[i] = on }
             }, lp(top = Space.SM))
         }
@@ -1052,7 +1116,7 @@ class MobileUi(val activity: Activity) {
             background = shape(p.inverseSurface, Shape.MD)
             elevation = dpf(6f)
             minimumHeight = dp(48)
-            setPadding(dp(Space.LG), dp(Space.XS), dp(if (actionLabel != null) Space.XS else Space.LG), dp(Space.XS))
+            setPaddingRelative(dp(Space.LG), dp(Space.XS), dp(if (actionLabel != null) Space.XS else Space.LG), dp(Space.XS))
             addView(text(message, TypeStyle.BodyMedium, p.inverseOnSurface).apply {
                 accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                 setPadding(0, dp(10), 0, dp(10))
@@ -1112,7 +1176,7 @@ class UiButton(ctx: Context, private val ui: MobileUi, private val large: Boolea
         background = RippleDrawable(ColorStateList.valueOf(ui.p.alpha(fg, 0.14f)), content, mask)
         setTextColor(fg)
         val padH = ui.dp(if (compact) 8 else if (large) 28 else if (bg == Color.TRANSPARENT && stroke == null) 12 else 24)
-        setPadding(if (icon != null && !compact) padH - ui.dp(6) else padH, ui.dp(if (large) 14 else 10), padH, ui.dp(if (large) 14 else 10))
+        setPaddingRelative(if (icon != null && !compact) padH - ui.dp(6) else padH, ui.dp(if (large) 14 else 10), padH, ui.dp(if (large) 14 else 10))
         applyIcon()
     }
 
@@ -1136,11 +1200,17 @@ open class MobileActivity : Activity() {
     protected lateinit var design: MobileUi
     private var appearance = ""
     private var dynamic = true
+    private var language = LocaleCore.SYSTEM
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLocale.wrap(newBase, Config(newBase).language))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val cfg = Config(this)
         appearance = cfg.appearance
         dynamic = cfg.dynamicColor
+        language = cfg.language
         setTheme(if (MobileUi.dark(this)) R.style.AppThemeDark else R.style.AppTheme)
         super.onCreate(savedInstanceState)
         design = MobileUi(this)
@@ -1151,7 +1221,7 @@ open class MobileActivity : Activity() {
         super.onResume()
         if (!AppLock.requireUnlock(this)) return
         val cfg = Config(this)
-        if (appearance != cfg.appearance || dynamic != cfg.dynamicColor) { recreate(); return }
+        if (appearance != cfg.appearance || dynamic != cfg.dynamicColor || language != cfg.language) { recreate(); return }
         onResumeUnlocked()
     }
 

@@ -43,8 +43,12 @@ class Tailscale(private val p: Paths, private val c: Config) {
 
     /** Runs the CLI (tailscaled answers to the name "tailscale"); returns exit code and output. */
     private fun cli(args: List<String>, timeoutS: Long = 30): Pair<Int, String> {
-        val proc = ProcessBuilder(listOf(File(p.bin, "tailscale").path, "--socket=${socket.path}") + args)
-            .redirectErrorStream(true).apply { environment().putAll(p.env()) }.start()
+        val proc = try {
+            ProcessBuilder(listOf(File(p.bin, "tailscale").path, "--socket=${socket.path}") + args)
+                .redirectErrorStream(true).apply { environment().putAll(p.env()) }.start()
+        } catch (e: java.io.IOException) {
+            return -1 to (e.message ?: "couldn't run tailscale")
+        }
         val out = StringBuilder()
         val reader = Thread { proc.inputStream.bufferedReader().forEachLine { synchronized(out) { out.appendLine(it) } } }
             .apply { isDaemon = true; start() }
@@ -77,19 +81,30 @@ class Tailscale(private val p: Paths, private val c: Config) {
         return remember(applyServe())
     }
 
-    /** Publishes the dashboard over HTTPS on the tailnet (Serve) or the internet (Funnel). */
+    /**
+     * Publishes the dashboard and every saved app over HTTPS: Serve on the tailnet, Funnel on
+     * the internet. Re-applies all routes after the one clean-slate reset, so a route the user
+     * saved for an app survives restarts and updates (issue #120).
+     */
     private fun applyServe(): String? {
         if (state().optString("BackendState") != "Running") return null
-        val port = c.dashboardPort.toString()
-        val (rc, out) = when (c.tailscaleServe) {
-            "tailnet" -> { cli(listOf("funnel", "reset"), 15); cli(listOf("serve", "--bg", "--yes", port), 20) }
-            "funnel" -> cli(listOf("funnel", "--bg", "--yes", port), 20)
-            else -> { cli(listOf("serve", "reset"), 15); return null }
+        val plan = TailscaleServeCore.applyPlan(
+            c.tailscaleServe,
+            c.dashboardPort,
+            TailscaleServeCore.parseRoutes(c.tailscaleAppRoutes),
+        )
+        var error: String? = null
+        // Every route runs even when one fails: a single bad route must not drop the others.
+        for (command in plan) {
+            val reset = command.getOrNull(1) == "reset"
+            val (rc, out) = cli(command, if (reset) 15 else 20)
+            if (rc == 0) continue
+            // The CLI asks the admin to turn on HTTPS or Funnel for the tailnet and prints where.
+            val message = out.lines().firstOrNull { "https://login.tailscale.com" in it }?.trim()?.let { "Needs a tailnet setting: $it" }
+                ?: out.lines().lastOrNull { it.isNotBlank() } ?: "tailscale ${command.first()} failed ($rc)"
+            if (!reset) error = error ?: message
         }
-        if (rc == 0) return null
-        // The CLI asks the admin to turn on HTTPS or Funnel for the tailnet and prints where.
-        return out.lines().firstOrNull { "https://login.tailscale.com" in it }?.trim()?.let { "Needs a tailnet setting: $it" }
-            ?: out.lines().lastOrNull { it.isNotBlank() } ?: "tailscale ${c.tailscaleServe} failed ($rc)"
+        return error
     }
 
     fun logout(): String? = synchronized(LOCK) {
@@ -111,8 +126,15 @@ class Tailscale(private val p: Paths, private val c: Config) {
     /** What the dashboard shows: login state, addresses, peers and the Serve address. */
     fun status(): JSONObject {
         val o = JSONObject().put("error", lastError ?: JSONObject.NULL)
-        val raw = get("/localapi/v0/status") ?: return o.put("state", "Stopped")
+        val raw = get("/localapi/v0/status")
+        // Another VPN app holding a tailnet address (issue #206); a local interface scan, no network I/O.
+        fun conflict(ips: List<String>) = TailscaleConflictCore.detect(deviceAddresses(), ips)?.let {
+            o.put("vpnConflict", JSONObject().put("address", it.address).put("key", it.messageKey))
+        }
+        if (raw == null) { conflict(emptyList()); return o.put("state", "Stopped") }
         val s = JSONObject(raw)
+        val own = s.optJSONArray("TailscaleIPs")
+        conflict((0 until (own?.length() ?: 0)).map { own!!.getString(it) })
         val self = s.optJSONObject("Self")
         val dns = self?.optString("DNSName").orEmpty().trimEnd('.')
         val peers = s.optJSONObject("Peer")
@@ -127,6 +149,18 @@ class Tailscale(private val p: Paths, private val c: Config) {
             .put("version", s.optString("Version"))
         if (dns.isNotEmpty() && c.tailscaleServe != "off" && s.optString("BackendState") == "Running") o.put("serveUrl", "https://$dns")
         s.optJSONArray("Health")?.let { o.put("health", it) }
+        if (s.optString("BackendState") == "Running") {
+            val saved = TailscaleServeCore.parseRoutes(c.tailscaleAppRoutes)
+            val routes = org.json.JSONArray()
+            saved.forEach {
+                routes.put(JSONObject().put("app", it.app).put("mode", it.mode).put("port", it.port).put("listen", it.listen))
+            }
+            o.put("routes", routes)
+            val warnings = org.json.JSONArray()
+            TailscaleServeCore.conflicts(listOfNotNull(TailscaleServeCore.dashboardRoute(c.tailscaleServe, c.dashboardPort)) + saved)
+                .forEach { warnings.put(it) }
+            o.put("serveWarnings", warnings)
+        }
         return o
     }
 
@@ -145,6 +179,14 @@ class Tailscale(private val p: Paths, private val c: Config) {
     }
 
     companion object {
+        /** Addresses of every up interface; fast and local (no network I/O). Empty if the scan fails. */
+        private fun deviceAddresses(): List<String> = try {
+            java.net.NetworkInterface.getNetworkInterfaces().toList().filter { runCatching { it.isUp }.getOrDefault(false) }
+                .flatMap { n -> n.inetAddresses.toList().mapNotNull { it.hostAddress } }
+        } catch (_: Exception) {
+            emptyList()
+        }
+
         const val PROXY_PORT = 1055
         /** Where AdGuard Home serves plain DNS; see apps.json. */
         const val DNS_PORT = 1053

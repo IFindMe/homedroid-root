@@ -50,7 +50,7 @@ object Updater {
         val l = latest
         return JSONObject()
             .put("version", current.versionName)
-            .put("versionCode", current.longVersionCode)
+            .put("versionCode", versionCode(current))
             .put("latest", l ?: JSONObject.NULL)
             .put("available", l != null && newer(l.getString("version"), current.versionName ?: ""))
             .put("checkError", checkError ?: JSONObject.NULL)
@@ -87,6 +87,8 @@ object Updater {
                 .put("apk", apk?.getString("browser_download_url") ?: JSONObject.NULL)
                 .put("apkName", apk?.getString("name") ?: JSONObject.NULL)
                 .put("size", apk?.optLong("size") ?: 0)
+                .put("sums", (0 until assets.length()).map { assets.getJSONObject(it) }
+                    .firstOrNull { it.getString("name") == UpdaterCore.SUMS_ASSET }?.optString("browser_download_url") ?: JSONObject.NULL)
             checkError = null
         } catch (e: Exception) {
             checkError = "Couldn't check GitHub for updates: ${e.message ?: e.javaClass.simpleName}"
@@ -98,8 +100,11 @@ object Updater {
     /** Downloads the latest release's APK and installs it; runs in the background. */
     fun installLatest(ctx: Context): String? {
         val url = latest?.optString("apk")?.takeIf { it.startsWith("https://") } ?: return "No APK in the latest release"
+        val name = latest?.optString("apkName").orEmpty()
+        val sumsUrl = latest?.optString("sums")?.takeIf { it.startsWith("https://") }
         return startJob(ctx) { apk ->
             val conn = open(url, ctx)
+            UpdaterCore.checkSize(conn.contentLengthLong, 0)
             total = conn.contentLengthLong.coerceAtLeast(0)
             conn.inputStream.use { input ->
                 apk.outputStream().use { out ->
@@ -109,9 +114,17 @@ object Updater {
                         if (n < 0) break
                         out.write(buf, 0, n)
                         done += n
+                        UpdaterCore.checkSize(-1, done)
                     }
                 }
             }
+            // Releases publish SHA256SUMS; when this one does, the download must match it.
+            val sums = sumsUrl?.let {
+                val text = open(it, ctx).inputStream.use { s -> UpdaterCore.readCapped(s, UpdaterCore.MAX_SUMS_BYTES + 1) }
+                if (text.size > UpdaterCore.MAX_SUMS_BYTES) throw IOException("SHA256SUMS is too large")
+                UpdaterCore.parseSums(text.toString(Charsets.UTF_8))
+            }
+            UpdaterCore.verify(apk, name, sums)
         }
     }
 
@@ -157,12 +170,16 @@ object Updater {
             ?: throw IOException("That file isn't an Android app")
         if (info.packageName != ctx.packageName) throw IOException("That APK is ${info.packageName}, not Homedroid")
         val mine = installed(ctx)
-        if (info.longVersionCode < mine.longVersionCode) {
+        if (versionCode(info) < versionCode(mine)) {
             throw IOException("That APK is an older version (${info.versionName}); Android won't downgrade")
         }
+        // Android 8 has no signingInfo; GET_SIGNATURES (see installed()) gives the signers there.
         @Suppress("DEPRECATION")
-        val theirs = (info.signingInfo?.apkContentsSigners ?: info.signatures).orEmpty().map { it.toCharsString() }.toSet()
-        val ours = mine.signingInfo?.apkContentsSigners.orEmpty().map { it.toCharsString() }.toSet()
+        val theirs = (if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners ?: info.signatures else info.signatures)
+            .orEmpty().map { it.toCharsString() }.toSet()
+        @Suppress("DEPRECATION")
+        val ours = (if (Build.VERSION.SDK_INT >= 28) mine.signingInfo?.apkContentsSigners else mine.signatures)
+            .orEmpty().map { it.toCharsString() }.toSet()
         if (theirs != ours) throw IOException("That APK is signed with a different key (a debug build?), so it can't update this install")
 
         val installer = pm.packageInstaller
@@ -188,8 +205,14 @@ object Updater {
         apk.delete()
     }
 
-    private fun installed(ctx: Context): PackageInfo =
-        ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+    // Android 8 has no signingInfo: GET_SIGNATURES gives the same signers there.
+    @Suppress("DEPRECATION")
+    private fun installed(ctx: Context): PackageInfo = ctx.packageManager.getPackageInfo(ctx.packageName,
+        if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES)
+
+    @Suppress("DEPRECATION")
+    private fun versionCode(info: PackageInfo): Long =
+        if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
 
     private fun open(url: String, ctx: Context): HttpURLConnection {
         val conn = URL(url).openConnection() as HttpURLConnection

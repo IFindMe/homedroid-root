@@ -1,6 +1,7 @@
 package dev.homedroid
 
 import android.content.Context
+import android.os.Build
 import android.os.PowerManager
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,16 +23,30 @@ class AiConfig(ctx: Context) {
         get() = prefs.getBoolean("enabled", false)
         set(v) = prefs.edit().putBoolean("enabled", v).apply()
 
+    /**
+     * Cloud provider keys and the API keys, encrypted with the keystore like the other secrets.
+     * Plaintext values an earlier version left in these preferences are encrypted on first read.
+     */
+    private val secrets = SecretStore(prefs)
+
     /** The key other apps use for the API on port 8090, made on first use. */
     var key: String
-        get() = prefs.getString("key", null) ?: newKey().also { key = it }
-        set(v) { prefs.edit().putString("key", v).commit() }
+        // An unreadable key is not replaced; the API refuses an empty one.
+        get() = secrets.get("key") ?: if (secrets.unreadable("key")) "" else newKey().also { secrets.put("key", it) }
+        set(v) = secrets.put("key", v)
+
+    /**
+     * The key llama-server's loopback port requires (LLAMA_API_KEY) and our own proxy sends, so a
+     * program on the phone or a tailnet peer can't use the model by connecting to 127.0.0.1:8091.
+     */
+    val localKey: String
+        get() = secrets.get("local_key") ?: if (secrets.unreadable("local_key")) "" else newKey().also { secrets.put("local_key", it) }
 
     var providers: List<Provider>
         get() = try {
-            JSONArray(prefs.getString("providers", "[]")).let { a -> (0 until a.length()).map { Provider.from(a.getJSONObject(it)) } }
+            JSONArray(secrets.get("providers") ?: "[]").let { a -> (0 until a.length()).map { Provider.from(a.getJSONObject(it)) } }
         } catch (_: Exception) { emptyList() }
-        set(v) { prefs.edit().putString("providers", JSONArray().apply { v.forEach { put(it.toStored()) } }.toString()).commit() }
+        set(v) = secrets.put("providers", JSONArray().apply { v.forEach { put(it.toStored()) } }.toString())
 
     /** The downloaded model file the phone runs, if any. */
     var localModel: String?
@@ -104,6 +119,9 @@ class Ai(context: Context) {
 
     val modelsDir get() = dir(ctx)
     val localSupported get() = llama.supported
+    private fun unsupportedMessage() =
+        if (llama.unsupported == LlamaRuntime.UNSUPPORTED_ANDROID) "Models on this phone need Android 10 or newer; connect a cloud service instead"
+        else "Models can't run on this phone's CPU; connect a cloud service instead"
     val runtimeInstalled get() = llama.installed
     private val localAlias get() = cfg.localModel?.takeIf { File(modelsDir, it).isFile }?.let(::alias)
 
@@ -122,9 +140,11 @@ class Ai(context: Context) {
     /** Why the last health check of the local model failed, for the dashboard. */
     @Volatile private var healthError: String? = null
 
-    private fun hot() = ctx.getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
+    // Android 9 has no thermal status API; there the local model is never skipped for heat.
+    private fun hot() = Build.VERSION.SDK_INT >= 29 &&
+        ctx.getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
 
-    fun target(model: String) = AiCore.resolve(model, cfg.providers, localAlias, localUp(), hot(), cfg.fallback)
+    fun target(model: String) = AiCore.resolve(model, cfg.providers, localAlias, localUp(), hot(), cfg.fallback, cfg.localKey)
 
     /** Every model a chat can use, local first. */
     fun models(): JSONArray = JSONArray().apply {
@@ -207,7 +227,7 @@ class Ai(context: Context) {
     private fun handleApi(r: Request): Response {
         if (r.method == "GET" && r.path == "/") return Response(200, "Homedroid AI: OpenAI-compatible API at /v1\n".toByteArray(), "text/plain")
         val given = AuthSecurity.bearer(r.headers) ?: return Response.error(401, "Send the Homedroid AI key as: Authorization: Bearer <key>")
-        val result = guard.password(r.remote) { MessageDigest.isEqual(given.toByteArray(), cfg.key.toByteArray()) }
+        val result = guard.password(r.remote) { cfg.key.let { it.isNotEmpty() && MessageDigest.isEqual(given.toByteArray(), it.toByteArray()) } }
         if (!result.accepted) {
             return if (result.retrySeconds > 0) Response.json(JSONObject().put("error", "Too many wrong keys; try again in ${result.retrySeconds} seconds"), 429)
             else Response.error(401, "Wrong key")
@@ -238,6 +258,7 @@ class Ai(context: Context) {
             .put("ramTotalMb", dev.ramTotalMb)
             .put("cores", Runtime.getRuntime().availableProcessors())
             .put("localSupported", localSupported)
+            .put("localUnsupported", llama.unsupported ?: JSONObject.NULL)
             .put("runtimeInstalled", runtimeInstalled)
             .put("runtimeOutdated", llama.outdated)
             .put("runtimeBytes", llama.bundle?.optLong("bytes") ?: 0)
@@ -307,9 +328,12 @@ class Ai(context: Context) {
             r.method == "POST" && seg == listOf("download", "cancel") -> { download?.cancelled = true; Response.ok() }
             r.method == "DELETE" && seg.size == 2 && seg[0] == "files" -> deleteModel(seg[1])
             r.method == "POST" && seg == listOf("runtime", "install") -> installRuntime()
-            r.method == "POST" && seg == listOf("runtime", "upload") -> llama.upload(r)?.let { Response.error(400, it) } ?: Response.ok().also { if (cfg.enabled) ServerService.restart(ctx) }
+            r.method == "POST" && seg == listOf("runtime", "upload") -> llama.upload(r)?.let { Response.error(400, it) } ?: Response.ok().also {
+                // Listing devices runs the runtime for seconds: off the request thread, before the restart.
+                Thread({ llama.refreshDevices(); if (cfg.enabled) ServerService.reconcile(ctx, forceRestart = setOf(SERVICE)) }, "ai-runtime").apply { isDaemon = true; start() }
+            }
             r.method == "POST" && seg == listOf("benchmark") -> benchmark()
-            r.method == "POST" && seg == listOf("runtime", "remove") -> { llama.remove(); if (cfg.enabled) ServerService.restart(ctx); Response.ok() }
+            r.method == "POST" && seg == listOf("runtime", "remove") -> { llama.remove(); if (cfg.enabled) ServerService.reconcile(ctx); Response.ok() }
             else -> Response.error(404, "No such AI endpoint")
         }
     }
@@ -354,7 +378,7 @@ class Ai(context: Context) {
                 restart = true
             }
         }
-        if (restart && cfg.enabled) ServerService.restart(ctx)
+        if (restart && cfg.enabled) ServerService.reconcile(ctx, forceRestart = setOf(SERVICE))
         return Response.ok()
     }
 
@@ -395,7 +419,7 @@ class Ai(context: Context) {
     }
 
     private fun startDownload(body: JSONObject): Response {
-        if (!localSupported) return Response.error(409, "Models can't run on this phone's CPU; connect a cloud service instead")
+        if (!localSupported) return Response.error(409, unsupportedMessage())
         if (download?.state == "running") return Response.error(409, "Another model is downloading")
         val entry = AiCore.CATALOG.firstOrNull { it.id == body.optString("id") }
         val url = entry?.url ?: body.optString("url").trim()
@@ -449,7 +473,7 @@ class Ai(context: Context) {
             }
             if (!part.renameTo(File(dir, d.file))) throw IOException("could not save the model")
             // The first model is the one to run.
-            if (cfg.localModel == null) { cfg.localModel = d.file; if (cfg.enabled && runtimeInstalled) ServerService.restart(ctx) }
+            if (cfg.localModel == null) { cfg.localModel = d.file; if (cfg.enabled && runtimeInstalled) ServerService.reconcile(ctx) }
             d.state = "done"
         } catch (e: Exception) {
             if (d.cancelled) part.delete()
@@ -462,7 +486,7 @@ class Ai(context: Context) {
         if (!Regex("[A-Za-z0-9._-]+\\.gguf").matches(file)) return Response.error(400, "invalid file")
         val f = File(modelsDir, file)
         if (!f.isFile) return Response.error(404, "No such model")
-        if (cfg.localModel == file) { cfg.localModel = null; if (cfg.enabled) ServerService.restart(ctx) }
+        if (cfg.localModel == file) { cfg.localModel = null; if (cfg.enabled) ServerService.reconcile(ctx) }
         // Give the server a moment to let go of it.
         Thread({ Thread.sleep(1500); f.delete() }, "ai-delete").start()
         return Response.ok()
@@ -475,18 +499,18 @@ class Ai(context: Context) {
         Thread({
             val error = try { work() } catch (e: Exception) { e.message ?: e.toString() }
             Jobs.finish(error)
-            if (cfg.enabled) ServerService.restart(ctx)
+            if (cfg.enabled) ServerService.reconcile(ctx, forceRestart = setOf(SERVICE))
         }, "ai-runtime").apply { isDaemon = true; start() }
         return Response.ok()
     }
 
     /** Downloads llama.cpp for this phone from this version's release. */
     private fun installRuntime(): Response {
-        if (!llama.supported) return Response.error(409, "llama.cpp isn't available for this phone's CPU in this build")
+        if (!llama.supported) return Response.error(409, unsupportedMessage())
         return job("Installing llama.cpp for this phone") {
             Jobs.line("Downloading ${llama.bundle?.optString("file")} (${(llama.bundle?.optLong("bytes") ?: 0) shr 20} MB)")
             llama.download()?.also { Jobs.line(it) } ?: run {
-                val devices = llama.devices()
+                val devices = llama.refreshDevices()
                 Jobs.line(if (devices.isEmpty()) "Installed. No GPU that llama.cpp can use was found; models run on the CPU."
                     else "Installed. GPU: " + devices.joinToString { "${it.second} (${it.first})" })
                 null
@@ -504,7 +528,7 @@ class Ai(context: Context) {
         return job("Benchmarking ${file.name}") {
             benchmarking = true
             try {
-                ServerService.restart(ctx)
+                ServerService.reconcile(ctx)
                 val deadline = System.currentTimeMillis() + 30_000
                 while (ServerService.supervisor?.daemons?.any { it.spec.name == SERVICE } != false && System.currentTimeMillis() < deadline) Thread.sleep(500)
                 llama.benchmark = llama.bench(file, Jobs::line)
@@ -532,7 +556,7 @@ class Ai(context: Context) {
             val llama = LlamaRuntime(ctx)
             if (!c.enabled || benchmarking || !model.isFile || !llama.installed) return null
             val args = listOf(
-                "-m", model.path, "--alias", alias(file),
+                "-m", model.absolutePath, "--alias", alias(file),
                 "--host", "127.0.0.1", "--port", AiCore.LOCAL_PORT.toString(),
                 "-c", c.contextSize.toString(), "-t", c.effectiveThreads.toString(),
                 // llama.cpp's threads busy-wait for work by default (poll 50): on a phone that kept
@@ -542,7 +566,8 @@ class Ai(context: Context) {
                 // The model's own chat template, which the MCP agent's tool calls need.
                 "--jinja",
             ) + llama.deviceArgs()
-            return Spec(SERVICE, llama.command("llama-server", args), workdir = llama.dir)
+            // The key goes through the environment so it doesn't show up in the process list.
+            return Spec(SERVICE, llama.command("llama-server", args), mapOf("LLAMA_API_KEY" to c.localKey), llama.serverDir())
         }
     }
 }

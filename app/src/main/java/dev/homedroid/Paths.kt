@@ -22,6 +22,8 @@ class Paths(ctx: Context) {
     val www = File(home, "www")
     val tmp: File = ctx.cacheDir
     val caddyfile = File(etc, "Caddyfile")
+    /** Caddy's admin API socket (private to the app uid); the path must stay under 108 bytes. */
+    val caddyAdminSocket = File(root, "run/caddy-admin.sock")
     /** Caddy snippets Homedroid manages, imported at the end of [caddyfile]. */
     val caddyDir = File(etc, "Caddyfile.d")
     val hostKey = File(etc, "ssh_host_ed25519_key")
@@ -36,24 +38,30 @@ class Paths(ctx: Context) {
 
     fun ensure() {
         for (dir in listOf(bin, etc, logs, www, authorizedKeys.parentFile!!)) dir.mkdirs()
-        // nativeLibraryDir changes on every app update, so always recreate the links.
+        // nativeLibraryDir changes on app updates; leave matching symlinks untouched and swap changed ones atomically.
         for ((name, lib) in TOOLS) {
             val link = File(bin, name)
-            link.delete()
             try {
-                Os.symlink(exe(lib), link.path)
+                PathsCore.ensureSymlink(
+                    link = link,
+                    target = exe(lib),
+                    readLink = { path -> try { Os.readlink(path) } catch (_: ErrnoException) { null } },
+                    createLink = { target, path -> Os.symlink(target, path) },
+                    rename = { from, to -> Os.rename(from, to) },
+                )
             } catch (_: ErrnoException) {
             }
         }
-        if (!caddyfile.exists()) caddyfile.writeText(DEFAULT_CADDYFILE)
+        if (!caddyfile.exists()) caddyfile.writeText(CaddyConfigCore.default(caddyAdminSocket.path))
+        else CaddyConfigCore.migrate(caddyfile.readText(), caddyAdminSocket.path)?.let { caddyfile.writeText(it) }
         File(www, "index.html").let { if (!it.exists()) it.writeText(DEFAULT_INDEX) }
         if (!authorizedKeys.exists()) authorizedKeys.writeText("")
     }
 
     /**
      * Startup file for interactive SSH shells (mksh reads $ENV). Defines `alpine`, which opens
-     * a shell inside Alpine, keeps a history of typed commands, then sources the user's own
-     * ~/.mkshrc.
+     * a shell inside Alpine, keeps a history of typed commands (unless [history] is off: logs
+     * kept in memory only), then sources the user's own ~/.mkshrc.
      */
     /** Unlinks any existing file/symlink (even root-owned in app dir) before writing. */
     private fun writeManagedFile(file: File, content: String, executable: Boolean = false) {
@@ -71,7 +79,7 @@ class Paths(ctx: Context) {
         }
     }
 
-    fun writeShellRc(alpineShell: String?, alpineRun: String?) {
+    fun writeShellRc(alpineShell: String?, alpineRun: String?, history: Boolean = !LogStore.memoryOnly) {
         val missing = "echo \"Alpine is not installed yet: install a module from the Modules screen.\""
         val alpineBin = File(bin, "alpine")
         val prootBin = File(bin, "proot")
@@ -118,7 +126,7 @@ class Paths(ctx: Context) {
                 tailscaleAlias +
                 torrentFn +
                 helpers +
-                HISTORY_HOOK.replace("\"\$HOME/.shell_history\"", RootCore.shellEscape(shellHistory.path)) +
+                (if (history) HISTORY_HOOK.replace("\"\$HOME/.shell_history\"", RootCore.shellEscape(shellHistory.path)) else "") +
                 "[ -f \"\$HOME/.mkshrc\" ] && . \"\$HOME/.mkshrc\"\n",
         )
         writeManagedFile(
@@ -172,19 +180,6 @@ class Paths(ctx: Context) {
         /** Command name to bundled binary; tailscaled is also the CLI when run as "tailscale". */
         val TOOLS = listOf("sshd", "caddy", "cloudflared", "proot", "tailscaled").associateWith { it } +
             ("tailscale" to "tailscaled")
-
-        private val DEFAULT_CADDYFILE = """
-            {
-            	# Ports < 1024 need root and public TLS is terminated by the Cloudflare tunnel.
-            	auto_https off
-            }
-
-            :8080 {
-            	root * {${'$'}HOME}/www
-            	encode gzip
-            	file_server
-            }
-        """.trimIndent() + "\n"
 
         private const val DEFAULT_INDEX =
             "<!doctype html><title>Homedroid</title><h1>It works!</h1>" +

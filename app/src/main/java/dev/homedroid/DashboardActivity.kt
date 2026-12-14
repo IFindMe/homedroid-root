@@ -33,7 +33,7 @@ class DashboardActivity : MobileActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         port = Config(this).dashboardPort
-        base = "http://127.0.0.1:$port"
+        base = "http://${PhoneSettings.PANEL_HOST}:$port"
         val root = design.column().apply { setBackgroundColor(design.background) }
         root.setOnApplyWindowInsetsListener { view, insets ->
             if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -53,7 +53,7 @@ class DashboardActivity : MobileActivity() {
         }
         // A slim app bar: back to the native screens, the title and "open in browser".
         val bar = design.row().apply { minimumHeight = design.dp(56); setPadding(design.dp(4), 0, design.dp(4), 0) }
-        bar.addView(design.iconButton(Icon.ChevronRight, "Back to Homedroid") { finish() }.apply { rotation = 180f })
+        bar.addView(design.iconButton(Icon.ChevronRight, "Back to Homedroid") { finish() }.apply { rotation = design.backRotation })
         bar.addView(design.text("Control panel", TypeStyle.TitleLarge), design.lp(0, -2, 1f, start = Space.XS))
         bar.addView(design.iconButton(Icon.OpenExternal, "Open in browser") { openInBrowser() })
         root.addView(bar)
@@ -158,11 +158,14 @@ class DashboardActivity : MobileActivity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 starting = false; retry.isEnabled = true
                 result.onSuccess { cookie ->
+                    // The second cookie tells the firewall this is the phone itself, not a tunnel.
                     CookieManager.getInstance().setCookie(base, cookie) {
-                        if (!isFinishing && !isDestroyed) {
-                            message.visibility = View.GONE; retry.visibility = View.GONE; web.visibility = View.VISIBLE
-                            val page = intent.getStringExtra("page").takeIf { it in pages } ?: "overview"
-                            web.loadUrl("$base/#$page")
+                        CookieManager.getInstance().setCookie(base, Dashboard.panelCookie()) {
+                            if (!isFinishing && !isDestroyed) {
+                                message.visibility = View.GONE; retry.visibility = View.GONE; web.visibility = View.VISIBLE
+                                val page = intent.getStringExtra("page").takeIf { it in pages } ?: "overview"
+                                web.loadUrl("$base/#$page")
+                            }
                         }
                     }
                 }.onFailure { showError(it.message ?: "Could not connect to your phone. Try again.") }

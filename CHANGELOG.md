@@ -3,6 +3,163 @@
 What changed in each Homedroid release, newest first. Each release also has fuller notes in
 [`docs/releases`](docs/releases) and on the [releases page](https://github.com/sudiptacmd/homedroid/releases).
 
+## 1.2.3
+
+- Security: generated logins (AdGuard Home, qBittorrent, Syncthing, aria2, Stalwart mail) are read from their files for the module card and are no longer printed to service logs.
+- Security: the MCP `get_service_logs` tool masks logins, tokens and keys before returning log lines (#207).
+- New language: Russian in the Android app, web dashboard, Direct Share and website (#208).
+- The show-password button can be reached with a D-pad, remote or keyboard, on the phone and on the web dashboard login (#200).
+- Tailscale logs the DNS port mapping it starts with, to help diagnose tailnet DNS on port 53 (#206).
+- The README and website state that Android 8.0 or newer is required, and what older phones show when installing (#204).
+
+See the [1.2.3 release notes](docs/releases/v1.2.3.md).
+
+## 1.2.2
+
+- First published build with the 1.2.1 changes; the 1.2.1 build stopped at its security check and was never released.
+- Security: update the libraries in the bundled SSH server, Caddy, cloudflared and Tailscale to fix newly published vulnerabilities (`pkg/sftp`, `x/net`, `x/crypto`, `go-jose`). Caddy no longer includes go-jose v3 (#192).
+- Security: an app whose first-run login doesn't exist yet (Audiobookshelf) can't be published over Tailscale Serve or Funnel, and **Clear data** removes its Tailscale route.
+- Show the active Wi-Fi or Ethernet address as the dashboard link instead of the first network interface (#185).
+- Fix a Home Assistant reinstall stopping at `rm: can't stat ... .l2s` after an earlier failed attempt (#190).
+
+See the [1.2.2 release notes](docs/releases/v1.2.2.md).
+
+## 1.2.1
+
+- Updating, installing, enabling or disabling a module, and most setting changes, now restart only the services they affect. Other modules, SSH sessions, streams and tunnels keep running instead of the whole server restarting.
+- Add the OpenTubeX sync server module (#132).
+- Add **Keep logs in memory only** (Settings → Server), off by default: service, install, Caddy access, SSH session and MCP audit logs stay in memory and are lost on restart (#146). With it off, logs are now written every few seconds instead of line by line, which cuts storage writes.
+- Local AI models now need Android 10 or newer. On Android 8 and 9, llama.cpp could not start and restarted forever; the AI page now says why instead (#175).
+- Home Assistant is offered only on 64-bit phones. On 32-bit ARM its Python packages had to compile on the phone and the install failed (#177).
+- The diagnostics report also masks public and tailnet IP addresses, email addresses, MAC addresses, UUIDs and Tailscale node keys and names, not only passwords, keys and tokens.
+- IPCam stays armed across server restarts (#141). If you armed it on the phone, it comes back when the server starts again; on Android 11 and later, after a reboot it comes back the next time Homedroid is opened. Turning it off on the phone, from its notification or by disabling IPCam keeps it off.
+- Fix Romm's database failing its first start on Android, which left Romm unable to sign in to MariaDB. Installs stuck in that state repair themselves on the next start.
+
+See the [1.2.1 release notes](docs/releases/v1.2.1.md).
+
+## 1.2.0
+
+- Security: stop treating connections from 127.0.0.1 as trusted. qBittorrent requires its login, Caddy's admin API moves to a private socket, and the dashboard firewall applies to tunnel and tailnet traffic. Pairing codes, the local AI port, Immich and Romm data stores, Vaultwarden sign-up and AdGuard Home are tightened too.
+- Warn on the module card that the first visitor to Home Assistant, Immich, Jellyfin, Romm or Seerr becomes its administrator.
+- Add a redacted diagnostics report (Settings → Diagnostics) for bug reports.
+- Add the El Capitane theme (light and dark) and preset.
+- Fix the Cloudflare solver listening on IPv6 only, which stopped Prowlarr linking to it (#136).
+- Refuse to empty a "library" that is a whole storage volume or a shared folder (#25).
+- Tailscale: per-app Serve and Funnel routes now persist across restarts and updates. Routes added by hand with `tailscale serve` are replaced on each apply, so set them in the Tailscale settings instead.
+- Bookmark a single dashboard menu: hold (or right-click) a menu item and choose **Copy direct link**, then open `http://<phone>:8800/ai`, `/files`, `/deploys` and so on. A direct link shows just that page, with **Open dashboard** back to the full dashboard, and asks for the dashboard password as usual.
+- Fix Jellyfin and other services appearing only intermittently on the network: Homedroid keeps
+  the multicast lock while the server runs, so SSDP and mDNS discovery is no longer filtered.
+- The home screen warns while the server runs and battery optimization may cut the connection with
+  the screen off, and opens the allow-background-activity prompt.
+- Add the Romm and Fireshare modules, Minecraft low-RAM presets and plugin manager, and Spanish in the phone app.
+
+See the [1.2.0 release notes](docs/releases/v1.2.0.md).
+
+## 1.1.0
+
+- Add the n8n workflow automation and Audiobookshelf modules, both with no exposed first-run page.
+- Add Battery guard (experimental): a smart plug keeps a plugged-in phone between two battery levels.
+- Support Android 8.0 and 8.1, and add Traditional Chinese (Taiwan) to the phone app.
+- Fix Java 21 and 25 failing to start on some Android 12 and 13 phones, so newer Paper versions run.
+- Updating a module restarts only that module, keeps it installed throughout, and logs survive restarts and app updates.
+- Homedroid Desktop on macOS translates PC shortcuts and presses real media keys.
+
+See the [1.1.0 release notes](docs/releases/v1.1.0.md).
+
+## 1.0.0
+
+- First stable release: everything from the 0.9 betas.
+- Minecraft: choose the Paper version, with the matching Java 17, 21 or 25 runtime, and accept the EULA from the module card.
+- Fix Immich's Valkey crash-loop on ARM64 kernels with the copy-on-write bug.
+- Fix Syncthing's web UI hanging on Android.
+- Add Arabic to the phone app, Direct Share and module search.
+
+See the [1.0.0 release notes](docs/releases/v1.0.0.md).
+
+## 0.9.8.2 beta
+
+- Direct Share sends a batch with one acceptance and can receive large files in Safari over HTTPS.
+- Support Android 9 and add filex for share links, file requests and WebDAV.
+- Add a Minecraft Java Edition 1.21.4 server with Paper for 64-bit phones.
+- Repair Jellyfin artwork dependencies and first login for Radarr, Sonarr and Prowlarr.
+- Keep Android responsive during server shutdown and restore Windows 10 Desktop startup.
+- Show the total GitHub app downloads on the website.
+
+See the [0.9.8.2 release notes](docs/releases/v0.9.8.2-beta.md).
+
+## 0.9.8.1 beta
+
+- **Direct Share:** browsers with the sharing page open can discover one another on the LAN
+  and transfer files without a dashboard login. Plain HTTP works on a trusted LAN, with
+  file data encrypted by WebRTC and a notice about device identity.
+
+See the [0.9.8.1 release notes](docs/releases/v0.9.8.1-beta.md).
+
+## 0.9.8 beta
+
+- **Direct Share:** pair browsers with a one-time invitation and send files over an encrypted,
+  direct WebRTC connection on the local network.
+- **Modules:** the dashboard displays bundled app logos. Eclipse Mosquitto is available with a
+  unique default password for MQTT clients. Requested in [#46](https://github.com/sudiptacmd/homedroid/issues/46).
+- **USB storage:** Files can probe known removable mount paths when Android prevents listing
+  `/mnt/media_rw`. This follows up on [#42](https://github.com/sudiptacmd/homedroid/issues/42).
+
+See the [0.9.8 release notes](docs/releases/v0.9.8-beta.md).
+
+## 0.9.7 beta
+
+- **Apps and Modules:** Search by name or ID. The Android app library and web dashboard sort their
+  lists alphabetically. Contributed in [#51](https://github.com/sudiptacmd/homedroid/pull/51).
+- **Temperature:** The dashboard and Dock mode skip battery charge gauges when selecting a CPU
+  temperature. Contributed in [#49](https://github.com/sudiptacmd/homedroid/pull/49).
+- **USB storage:** Homedroid can discover readable drives that Android mounts under `/mnt/media_rw`
+  without publishing an alias under `/storage`. Reported in [#42](https://github.com/sudiptacmd/homedroid/issues/42).
+
+See the [0.9.7 release notes](docs/releases/v0.9.7-beta.md).
+
+## 0.9.6.9 beta
+
+- **Web hosting:** Caddy defaults to the numeric loopback address `127.0.0.1:2019` for its
+  admin API, so startup and reload work on Android devices that cannot resolve `localhost`.
+  Existing Caddyfiles keep their contents, and any explicit admin setting still takes precedence.
+  Reported in [#44](https://github.com/sudiptacmd/homedroid/issues/44), with the fix started in
+  [#45](https://github.com/sudiptacmd/homedroid/pull/45).
+
+See the [0.9.6.9 release notes](docs/releases/v0.9.6.9-beta.md).
+
+## 0.9.6.8 beta
+
+- **Vaultwarden:** a self-hosted Bitwarden-compatible password manager, loopback-only with a
+  hashed admin token and a setup guide for HTTPS. Apps can declare `"openable": false`.
+  By @juniormichieletto in [#39](https://github.com/sudiptacmd/homedroid/pull/39).
+- **Syncthing:** peer-to-peer folder sync with a generated web UI login and telemetry off.
+  By @juniormichieletto in [#38](https://github.com/sudiptacmd/homedroid/pull/38).
+- **aria2:** a lightweight torrent client that Radarr, Sonarr and Prowlarr connect to.
+  By @blackout314 in [#21](https://github.com/sudiptacmd/homedroid/pull/21).
+- **Cloudflare solver:** passes Cloudflare checks for Prowlarr with the phone's WebView, off by
+  default and loopback-only. By @UjjwalBudha in [#36](https://github.com/sudiptacmd/homedroid/pull/36).
+- **Security:** the solver refuses every spelling of a local address and names that resolve to
+  one; aria2's RPC listens on this phone only.
+- **Website:** the language switcher sits in the top right on phones.
+
+See the [0.9.6.8 release notes](docs/releases/v0.9.6.8-beta.md).
+
+## 0.9.6.6 beta
+
+- **Servers stop restarting in a loop on Android 11 and 12:** where Android's `setsid` forks and
+  exits at once, Homedroid now waits with `setsid -w` and stops the real process group.
+  Reported in [#31](https://github.com/sudiptacmd/homedroid/issues/31), fixed in
+  [#34](https://github.com/sudiptacmd/homedroid/pull/34).
+- **32-bit phones can install apps again:** on "TLS: server certificate not trusted", Homedroid
+  adds the phone's trusted certificates to Alpine's and retries, then falls back to http (package
+  signatures are still checked). Reported in [#28](https://github.com/sudiptacmd/homedroid/issues/28).
+- **USB drives show up in Files:** read-only drives and drives missing from Android's storage list
+  are now found and labelled "USB drive". Reported in [#24](https://github.com/sudiptacmd/homedroid/issues/24).
+- **Website download links only move once a release is built:** no more "Page not found" while
+  the APKs are building. Reported in [#33](https://github.com/sudiptacmd/homedroid/issues/33).
+
+See the [0.9.6.6 release notes](docs/releases/v0.9.6.6-beta.md).
+
 ## 0.9.6.5 beta
 
 - **Local AI starts on Android 17:** every model crashed in a restart loop with

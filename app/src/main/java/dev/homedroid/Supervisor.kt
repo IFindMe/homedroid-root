@@ -6,7 +6,7 @@ import android.system.Os
 import android.system.OsConstants.SIGKILL
 import android.system.OsConstants.SIGTERM
 import java.io.File
-import java.io.FileWriter
+import java.util.concurrent.TimeUnit
 
 /**
  * Runs each [Spec] on its own thread and restarts it with exponential backoff when it exits.
@@ -15,23 +15,109 @@ import java.io.FileWriter
  * group. Signalling only the direct child isn't enough: proot ignores SIGTERM, and killing it
  * orphans the program it was tracing.
  */
-class Supervisor(private val paths: Paths, specs: List<Spec>, private val fullRoot: Boolean = false) {
+class Supervisor internal constructor(
+    private val logsDir: File,
+    private val defaultWorkdir: File,
+    private val baseEnv: () -> Map<String, String>,
+    specs: List<Spec>,
+    private val fullRoot: Boolean = false,
+    private val commandPrefix: () -> List<String> = { Setsid.prefix },
+    private val groupOf: (Int) -> Int = { Setsid.groupOf(it) },
+    private val signalGroup: (pgid: Int, force: Boolean) -> Boolean = { pgid, force ->
+        try {
+            Os.kill(-pgid, if (force) SIGKILL else SIGTERM)
+            true
+        } catch (_: ErrnoException) {
+            false
+        }
+    },
+    private val clockMs: () -> Long = { SystemClock.elapsedRealtime() },
+    private val graceMs: Long = GRACE_MS,
+    private val killWaitMs: Long = KILL_WAIT_MS,
+    /** False while logs are kept in memory only ([LogStore.memoryOnly]): no seeding from, or writing to, log files. */
+    private val persistLogs: () -> Boolean = LogStore.persisting,
+    /** Opens a daemon's output file; lines are buffered and flushed on an interval and when the output ends. */
+    private val openLog: (File) -> BufferedLogFile = { LogStore.open(it, MAX_LOG_BYTES) },
+) {
+    constructor(paths: Paths, specs: List<Spec>, fullRoot: Boolean = false) : this(
+        logsDir = paths.logs,
+        defaultWorkdir = paths.home,
+        baseEnv = paths::env,
+        specs = specs,
+        fullRoot = fullRoot,
+    )
     enum class State { STARTING, RUNNING, BACKOFF, STOPPED }
 
-    val daemons = specs.map { Daemon(it) }
+    @Volatile var daemons: List<Daemon> = specs.map { Daemon(it) }; private set
+    private var stopped = false
 
     fun start() = daemons.forEach { it.start() }
 
     /** Sends SIGTERM to everything, then SIGKILLs whatever is still alive after a grace period. */
-    fun stop() {
-        daemons.forEach { it.signalStop() }
-        daemons.forEach { it.awaitStop(GRACE_MS) }
+    @Synchronized fun stop() {
+        stopped = true
+        halt(daemons)
+    }
+
+    /** Stops and drops the daemons named [names]; every other daemon keeps running. */
+    @Synchronized fun remove(names: Collection<String>) {
+        val gone = daemons.filter { it.spec.name in names }
+        if (gone.isEmpty()) return
+        halt(gone)
+        daemons = daemons - gone.toSet()
+    }
+
+    /**
+     * Brings the running daemon set in line with [desired]:
+     * - Stops and removes daemons dropped from [desired], whose [Spec] changed, or in [forceRestart].
+     * - Starts fresh daemons for added, changed, or forced entries (only after old ones exit).
+     * - Leaves every unchanged daemon running untouched; applies [desired] ordering when new
+     *   daemons start (order-only diffs are a no-op).
+     */
+    @Synchronized fun reconcile(
+        desired: List<Spec>,
+        forceRestart: Set<String> = emptySet(),
+    ): SupervisorCore.ReconcilePlan {
+        if (stopped) return SupervisorCore.ReconcilePlan(emptyList(), emptyList(), emptyList())
+        val plan = SupervisorCore.plan(daemons.map { it.spec }, desired, forceRestart)
+        if (plan.isEmpty) return plan
+        val stopSet = plan.toStop.toSet()
+        val gone = daemons.filter { it.spec.name in stopSet }
+        val kept = daemons.filterNot { it.spec.name in stopSet }
+        if (gone.isNotEmpty()) {
+            // Keep stopping daemons visible in [daemons] until processes actually exit.
+            halt(gone)
+            daemons = kept
+        }
+        val fresh = plan.toStart.map { Daemon(it) }
+        if (fresh.isNotEmpty()) {
+            val byName = (kept + fresh).associateBy { it.spec.name }
+            val desiredOrder = desired.map { it.name }.distinct()
+            daemons = desiredOrder.mapNotNull { byName[it] }
+            fresh.forEach { it.start() }
+        }
+        return plan
+    }
+
+    private fun halt(list: List<Daemon>) {
+        if (list.isEmpty()) return
+        list.forEach { it.signalStop() }
+        val graceDeadline = clockMs() + graceMs
+        list.forEach { it.awaitExit(graceDeadline) }
+        // Always sweep every halted daemon's process group (descendants can survive if the
+        // leader exited or runOnce unwound early before its own group cleanup).
+        list.forEach { it.forceKill() }
+        val stubborn = list.filter { it.isAlive() }
+        if (stubborn.isEmpty()) return
+        val killDeadline = clockMs() + killWaitMs
+        stubborn.forEach { it.awaitExit(killDeadline) }
     }
 
     inner class Daemon(val spec: Spec) {
         @Volatile var state = State.STARTING; private set
         @Volatile var restarts = 0; private set
-        val log = LogRing(200)
+        /** Starts with the end of the output file, so a restart (or an app update) keeps what came before. */
+        val log = LogRing(200).apply { if (persistLogs()) seed(File(logsDir, "${spec.name}.log")) }
 
         @Volatile private var process: Process? = null
         @Volatile private var pgid = 0
@@ -45,7 +131,7 @@ class Supervisor(private val paths: Paths, specs: List<Spec>, private val fullRo
 
         fun signalStop() {
             stopping = true
-            if (!killGroup(SIGTERM)) process?.destroy()
+            if (!killGroup(force = false)) process?.destroy()
             thread?.interrupt()
         }
 
@@ -53,37 +139,50 @@ class Supervisor(private val paths: Paths, specs: List<Spec>, private val fullRo
         fun restart() {
             restartRequested = true
             log.add("! restart requested")
-            if (!killGroup(SIGTERM)) process?.destroy()
+            if (!killGroup(force = false)) process?.destroy()
         }
 
-        fun awaitStop(ms: Long) {
-            thread?.join(ms)
-            killGroup(SIGKILL)
-            process?.takeIf { it.isAlive }?.destroyForcibly()
-        }
+        fun isAlive(): Boolean = thread?.isAlive == true || process?.isAlive == true
 
-        /** Signals the daemon's process group and child tree; falls back to `su` if running as root. */
-        private fun killGroup(signal: Int): Boolean {
-            val id = pgid.takeIf { it > 0 } ?: return false
-            return try {
-                Os.kill(-id, signal)
-                true
-            } catch (_: ErrnoException) {
-                if (RootManager.isRootAvailable()) {
-                    RootManager.execRoot(
-                        "pkill -$signal -P $id 2>/dev/null || true; kill -$signal -$id 2>/dev/null || kill -$signal $id 2>/dev/null || true",
-                        timeoutSec = 3,
-                    ).ok
-                } else {
-                    false
+        fun awaitExit(deadlineMs: Long) {
+            val threadRemaining = deadlineMs - clockMs()
+            // Guard strictly > 0: Thread.join(0) waits forever in Java.
+            if (threadRemaining > 0) thread?.join(threadRemaining)
+            val proc = process
+            if (proc != null && proc.isAlive) {
+                val procRemaining = deadlineMs - clockMs()
+                if (procRemaining > 0) {
+                    try {
+                        proc.waitFor(procRemaining, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
                 }
             }
+        }
+
+        fun forceKill() {
+            killGroup(force = true)
+            process?.takeIf { it.isAlive }?.destroyForcibly()
+            pgid = 0
+        }
+
+        /** Signals the daemon's process group; falls back to `su` so root-owned chroot daemons stop too. */
+        private fun killGroup(force: Boolean): Boolean {
+            val id = pgid.takeIf { it > 0 } ?: return false
+            if (signalGroup(id, force)) return true
+            if (!RootManager.isRootAvailable()) return false
+            val signal = if (force) SIGKILL else SIGTERM
+            return RootManager.execRoot(
+                "pkill -$signal -P $id 2>/dev/null || true; kill -$signal -$id 2>/dev/null || kill -$signal $id 2>/dev/null || true",
+                timeoutSec = 3,
+            ).ok
         }
 
         private fun loop() {
             var backoff = MIN_BACKOFF_MS
             while (!stopping) {
-                val t0 = SystemClock.elapsedRealtime()
+                val t0 = clockMs()
                 val rc = try {
                     runOnce()
                 } catch (e: Exception) {
@@ -96,7 +195,7 @@ class Supervisor(private val paths: Paths, specs: List<Spec>, private val fullRo
                     backoff = MIN_BACKOFF_MS
                     continue
                 }
-                if (SystemClock.elapsedRealtime() - t0 > STABLE_MS) backoff = MIN_BACKOFF_MS
+                if (clockMs() - t0 > STABLE_MS) backoff = MIN_BACKOFF_MS
                 restarts++
                 state = State.BACKOFF
                 log.add("! exited with $rc, restarting in ${backoff / 1000}s")
@@ -111,56 +210,59 @@ class Supervisor(private val paths: Paths, specs: List<Spec>, private val fullRo
         }
 
         private fun runOnce(): Int {
-            val env = paths.env() + spec.env
-            val workdir = spec.workdir ?: paths.home
+            val env = baseEnv() + spec.env
+            val workdir = spec.workdir ?: defaultWorkdir
             val su = RootManager.suBinary()
             val cmd = if (fullRoot && spec.command.firstOrNull() != su) {
                 RootManager.suCommand(RootCore.buildFullRootScript(spec.command, workdir.path, env))
             } else {
                 spec.command
             }
-            val pb = ProcessBuilder(listOf(SETSID) + cmd).directory(workdir).redirectErrorStream(true)
+            val pb = ProcessBuilder(commandPrefix() + cmd).directory(workdir).redirectErrorStream(true)
             pb.environment().putAll(env)
             val p = pb.start()
             process = p
-            // setsid execs in place, so the child's pid is also its process group id.
-            pgid = pidOf(p)
+            // setsid either execs in place or (Android 11/12 toybox) forks; see Setsid.
+            pgid = groupOf(pidOf(p))
             RootManager.boostPid(pgid)
             if (stopping) signalStop()
             state = State.RUNNING
             p.outputStream.close()
 
-            val file = File(paths.logs, "${spec.name}.log")
-            var out = FileWriter(file, true)
-            var written = file.length()
+            // Buffered: lines reach storage every few seconds, and the rest when the output ends.
+            val out = openLog(File(logsDir, "${spec.name}.log"))
             try {
                 p.inputStream.bufferedReader().forEachLine { line ->
                     log.add(line)
-                    if (written > MAX_LOG_BYTES) {
-                        out.close()
-                        file.renameTo(File(file.path + ".1"))
-                        out = FileWriter(file)
-                        written = 0
-                    }
-                    out.write(line)
-                    out.write("\n")
-                    out.flush()
-                    written += line.length + 1
+                    out.append(line)
                 }
             } finally {
                 out.close()
             }
-            val rc = p.waitFor()
+            val rc = waitForUninterruptibly(p)
             // Don't leave anything the daemon spawned running into the next attempt.
-            killGroup(SIGKILL)
+            killGroup(force = true)
             pgid = 0
             return rc
+        }
+
+        private fun waitForUninterruptibly(p: Process): Int {
+            var interrupted = false
+            try {
+                while (true) {
+                    try {
+                        return p.waitFor()
+                    } catch (_: InterruptedException) {
+                        interrupted = true
+                    }
+                }
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt()
+            }
         }
     }
 
     companion object {
-        private const val SETSID = "/system/bin/setsid"
-
         // Android has no Process.pid(); its Process.toString() is "Process[pid=123, ...]".
         private val PID = Regex("""pid=(\d+)""")
 
@@ -170,20 +272,7 @@ class Supervisor(private val paths: Paths, specs: List<Spec>, private val fullRo
         private const val MAX_BACKOFF_MS = 60_000L
         private const val STABLE_MS = 60_000L
         private const val GRACE_MS = 3_000L
+        private const val KILL_WAIT_MS = 500L
         private const val MAX_LOG_BYTES = 512 * 1024L
     }
-}
-
-/** Fixed-size in-memory tail of a daemon's output, for the UI. */
-class LogRing(private val capacity: Int) {
-    private val lines = ArrayDeque<String>(capacity)
-
-    @Synchronized
-    fun add(line: String) {
-        if (lines.size == capacity) lines.removeFirst()
-        lines.addLast(line)
-    }
-
-    @Synchronized
-    fun tail(n: Int): List<String> = lines.takeLast(n)
 }

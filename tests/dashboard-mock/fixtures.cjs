@@ -50,6 +50,13 @@ const aiAlias = file => file.replace(/\.gguf$/, '').toLowerCase();
 
 // ---- Files: an in-memory tree per location ------------------------------------------------
 const DAY = 86400000;
+// Apps whose generated login is read from files (apps.json notice.fields): template + the synthetic value.
+const LOGIN_NOTICES = {
+  qbittorrent: {password: 'Xk3pQ9mZ2vB7nL4tR8cW', text: 'Web UI login: admin / {password} (also used by the torrent command, Radarr, Sonarr and Prowlarr; if you change it in Tools → Options → Web UI, update those too)'},
+  adguard: {password: 'hd7Tq2Lw', text: 'Web UI login: admin / {password} · DNS on port 1053; open the setup guide to point your devices at it'},
+  syncthing: {password: 'st9Km4Px', text: "Web UI login: admin / {password} · show this phone's device ID under Actions → Show ID to pair your other devices"},
+};
+const loginNotice = (id, masked) => LOGIN_NOTICES[id].text.replace('{password}', masked ? '\u2022\u2022\u2022\u2022\u2022\u2022' : LOGIN_NOTICES[id].password);
 const f = (name, size, ageDays = 3) => ({name, dir: false, size, modified: now() - ageDays * DAY - Math.floor(rand(0, DAY))});
 const d = (name, children = [], ageDays = 5) => ({name, dir: true, size: 0, modified: now() - ageDays * DAY, children});
 
@@ -75,12 +82,13 @@ function fileRoots(variant) {
   const models = d('', variant === 'self' ? [f('qwen2.5-1.5b-instruct-q4_k_m.gguf', 1117320736, 15)] : [], 15);
   const roots = [
     {id: 'media', label: 'Media library (Jellyfin, qBittorrent)', free: 98_311_221_248, total: 238_370_684_928, tree: media},
+    {id: 'audiobookshelf', label: 'Audiobook library (Audiobookshelf)', free: 98_311_221_248, total: 238_370_684_928,
+      tree: d('', [d('Audiobooks'), d('Podcasts')])},
     {id: 'home', label: 'Home (SSH, web hosting in www)', free: 98_311_221_248, total: 238_370_684_928, tree: home},
     {id: 'aimodels', label: 'AI models', free: 98_311_221_248, total: 238_370_684_928, tree: models},
     {id: 'phone', label: 'Phone storage', free: 98_311_221_248, total: 238_370_684_928, tree: phone},
   ];
-  if (variant !== 'self') roots.splice(2, 1); // members have AI off
-  return roots;
+  return variant === 'self' ? roots : roots.filter(root => root.id !== 'aimodels');
 }
 
 /** The node at [rel] in [root]'s tree, or null; with [parent], its folder and name instead. */
@@ -111,19 +119,27 @@ function createPhone({id, name, model, ips, variant = 'self', online = true, and
     bootAt: now() - (self ? 3 * DAY + 4.2 * 3600_000 : 11 * 3600_000),
     password: 'demo',
     sessions: new Set(),
+    // The optional read-only login (ViewerAccessCore.kt); empty means none. Set so the badge can be tried in the mock.
+    viewerPassword: self ? 'viewer-demo-1' : '', viewerSessions: new Set(),
     battery: self ? 82 : 64, charging: self,
     storageTotalMb: 228_000, storageFreeMb: self ? 93_760 : 140_200,
     metrics: {cpu: 6, cpuTemp: 41, batteryTemp: 33.5, rx: 42_000, tx: 9_000, cores: 8},
-    autostart: true, sshPort: 8022, appsDns: '',
-    cameraEnabled: true, wolEnabled: self,
+    autostart: true, memoryOnlyLogs: false, sshPort: 8022, appsDns: '',
+    cameraEnabled: true, wolEnabled: self, solverEnabled: false,
+    ir: {available: self, enabled: false, ranges: [{min: 30000, max: 60000}], sent: []},
+    batteryGuard: {enabled: self, low: 30, high: 85, method: 'GET', onUrl: self ? 'http://192.168.1.50/relay/0?turn=on' : '', offUrl: self ? 'http://192.168.1.50/relay/0?turn=off' : '', last: null},
     core: {ssh: true, web: true, tunnel: false, tailscale: self},
     tunnelToken: '',
     tailscale: {hostname: id === 'self' ? 'homedroid' : name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), hasAuthKey: false, exitNode: false,
-      routes: '', tags: '', serve: 'tailnet', proxy: false},
+      routes: '', tags: '', serve: 'tailnet', proxy: false,
+      // One saved app route on the phone serving the dashboard, so the card and dialog show one.
+      appRoutes: self ? {jellyfin: 'tailnet'} : {}},
     apps: apps.map(a => ({
       def: a,
-      installed: self ? ['jellyfin', 'qbittorrent', 'adguard', 'homeassistant'].includes(a.id) : a.id === 'adguard',
+      installed: self ? ['jellyfin', 'qbittorrent', 'adguard', 'homeassistant', 'minecraft'].includes(a.id) : a.id === 'adguard',
       enabled: true,
+      loginPending: Boolean(a.authSetup),
+      notice: null,
       storageDir: a.storage?.label === 'Media library' && self ? '/storage/7A1B-22F0/Homedroid/Media' : null,
       update: !self ? (a.id === 'adguard' ? {status: 'current', installedVersion: '0.107.56-r0', availableVersion: '0.107.56-r0', error: null, checkedAt: Math.floor(now() / 1000) - 300} : null)
         : a.id === 'jellyfin' ? {status: 'outdated', installedVersion: '10.10.6-r0', availableVersion: '10.10.7-r0', error: null, checkedAt: Math.floor(now() / 1000) - 300}
@@ -132,7 +148,14 @@ function createPhone({id, name, model, ips, variant = 'self', online = true, and
         : a.id === 'homeassistant' ? {status: 'error', installedVersion: '2026.10.4', availableVersion: null, error: 'PyPI request timed out', checkedAt: Math.floor(now() / 1000) - 300}
         : null,
     })),
+    // The Paper server's settings and runtime version, matching MinecraftCore.
+    minecraft: {eula: false, memoryMb: 1024, players: 5, onlineMode: true, motd: '', version: '26.3-273', javaMajor: 25, hasWorld: false,
+      performanceProfile: 'balanced', viewDistance: 6, simulationDistance: 4, allowNether: true,
+      networkCompressionThreshold: 256, gcProfile: 'default', entityDensity: 'default',
+      resourcePack: '', resourcePackSha1: '', requireResourcePack: false, resourcePackPrompt: '',
+      plugins: [{name: 'EssentialsX.jar', enabled: true, sizeBytes: 2048}, {name: 'WorldEdit.jar', enabled: false, sizeBytes: 1024}]},
     updateChecking: false,
+    alpineMigrationPending: self,
     // Per-service runtime state: {state, restarts, startingUntil}
     svc: {},
     logs: {},
@@ -171,7 +194,7 @@ function createPhone({id, name, model, ips, variant = 'self', online = true, and
         notes: 'Faster file browser\nCluster: copy folders between phones\nAI: Gemma 4 E2B in the catalog\nFixes for Tailscale Funnel'}},
     version: VERSION,
     ai: {
-      enabled: self, key: 'hd-' + hex(40), localSupported: true, runtimeInstalled: self, runtimeOutdated: false, runtimeBytes: 17_301_504,
+      enabled: self, key: 'hd-' + hex(40), localSupported: true, localUnsupported: null, runtimeInstalled: self, runtimeOutdated: false, runtimeBytes: 17_301_504,
       device: 'auto', devices: self ? [{id: 'Vulkan0', name: 'Adreno (TM) 740'}] : [],
       benchmark: self ? {model: 'qwen2.5-1.5b-instruct-q4_k_m.gguf', bytes: 1117320736, at: now() - 6 * DAY,
         cpu: {pp: 61.4, tg: 11.8}, gpu: {pp: 142.9, tg: 17.3, device: 'Vulkan0', name: 'Adreno (TM) 740'}} : null,
@@ -250,11 +273,25 @@ const installLines = title => { const name = String(title).replace(/^(Installing
   `Downloading ${name}…`, '  12% ━━━━━━━━━━━━━━━━━━', '  47% ━━━━━━━━━━━━━━━━━━', '  83% ━━━━━━━━━━━━━━━━━━', ' 100% ━━━━━━━━━━━━━━━━━━',
   'Unpacking', 'Writing configuration', `Starting ${name}`, 'Done']; };
 
+/** Service [name] is mid-halt and still visible until [stoppingUntil] expires. */
+function isStopping(p, name) {
+  const s = p.svc[name];
+  return !!(s && s.stoppingUntil > now());
+}
+
 /** A service just (re)started: "starting" for a couple of seconds, then running. */
 function bump(p, name, restart = false) {
   const s = p.svc[name] ||= {state: 'running', restarts: 0};
+  s.stoppingUntil = 0;
   s.state = 'running'; s.startingUntil = now() + 2500;
   if (restart) s.restarts++;
+}
+
+/** A service was asked to stop: "stopping" while its process finishes exiting. */
+function halt(p, name, ms = 1200) {
+  const s = p.svc[name] ||= {state: 'running', restarts: 0};
+  s.startingUntil = 0;
+  s.stoppingUntil = now() + ms;
 }
 
 // ---- Views: the JSON shapes of the Kotlin handlers ---------------------------------------------
@@ -291,20 +328,133 @@ function serviceList(p) {
   return names;
 }
 function daemon(p, name) {
+  const s = p.svc[name];
+  if (s && s.stoppingUntil > now()) return {name, state: 'stopping', restarts: s.restarts};
   if (!serviceList(p).includes(name)) return null;
-  const s = p.svc[name] ||= {state: 'running', restarts: 0};
-  return {name, state: s.startingUntil > now() ? 'starting' : s.state, restarts: s.restarts};
+  const d = p.svc[name] ||= {state: 'running', restarts: 0};
+  return {name, state: d.startingUntil > now() ? 'starting' : d.state, restarts: d.restarts};
 }
-const services = p => serviceList(p).map(n => daemon(p, n));
+const services = p => {
+  const active = serviceList(p);
+  const stopping = Object.keys(p.svc).filter(n => !active.includes(n) && isStopping(p, n));
+  return [...active, ...stopping].map(n => daemon(p, n)).filter(Boolean);
+};
+
+const PAPER_VERSIONS = ['26.3', '26.2', '26.1.2', '1.21.11', '1.21.8', '1.21.4', '1.20.6', '1.20.4', '1.19.4', '1.18.2', '1.17.1'];
+
+function paperJavaForVersion(v) {
+  const parts = String(v).split('.').map(Number);
+  if (parts[0] >= 26) return 25;
+  if (parts[0] === 1 && (parts[1] > 20 || (parts[1] === 20 && (parts[2] || 0) >= 5))) return 21;
+  return 17;
+}
+
+/** The optimization values each preset writes (MinecraftCore.presetValues). */
+const MINECRAFT_PRESETS = {
+  'low-ram': {viewDistance: 4, simulationDistance: 3, allowNether: false, networkCompressionThreshold: 512, gcProfile: 'low-ram-g1gc', entityDensity: 'reduced'},
+  balanced: {viewDistance: 6, simulationDistance: 4, allowNether: true, networkCompressionThreshold: 256, gcProfile: 'default', entityDensity: 'default'},
+};
+
+/** Mirrors MinecraftCore.estimateLoad: the same numbers the dashboard meter uses. */
+function minecraftLoad(m, lowRamPhone = true) {
+  const memoryMb = m.memoryMb, viewDistance = m.viewDistance, simulationDistance = m.simulationDistance;
+  const score = (viewDistance <= 3 ? 0 : viewDistance <= 5 ? 1 : viewDistance <= 7 ? 2 : 3)
+    + (simulationDistance <= 3 ? 0 : simulationDistance <= 5 ? 1 : 2)
+    + (m.entityDensity === 'minimal' ? 0 : m.entityDensity === 'reduced' ? 1 : 2)
+    + (m.allowNether ? 1 : 0) + (m.players <= 5 ? 0 : m.players <= 12 ? 1 : 2)
+    + (m.networkCompressionThreshold === -1 ? 1 : 0);
+  const tips = [];
+  if (lowRamPhone) {
+    if (memoryMb > 1280) tips.push('memory');
+    if (m.allowNether) tips.push('nether');
+    if (viewDistance > 5) tips.push('viewDistance');
+  }
+  return {estimatedMb: memoryMb + 256, cpuTier: score >= 7 ? 'high' : score >= 4 ? 'medium' : 'low', tips};
+}
+
+/** The Paper server's settings, the plain MinecraftCore.State.toJson shape used by the modules poll. */
+function minecraftState(p) {
+  const m = p.minecraft;
+  return {eula: m.eula, version: m.version, javaMajor: m.javaMajor, hasWorld: !!m.hasWorld,
+    memoryMb: m.memoryMb, players: m.players, onlineMode: m.onlineMode,
+    motd: m.motd || null, memoryMin: 512, memoryMax: 2048,
+    performanceProfile: m.performanceProfile, viewDistance: m.viewDistance, simulationDistance: m.simulationDistance,
+    allowNether: m.allowNether, networkCompressionThreshold: m.networkCompressionThreshold,
+    gcProfile: m.gcProfile, entityDensity: m.entityDensity,
+    resourcePack: m.resourcePack || null, resourcePackSha1: m.resourcePackSha1 || null,
+    requireResourcePack: !!m.requireResourcePack, resourcePackPrompt: m.resourcePackPrompt || null};
+}
+
+/** GET /api/modules/minecraft/server: the state plus the load estimate and the plugins. */
+function minecraftServer(p) {
+  return {...minecraftState(p), lowRamPhone: true, load: minecraftLoad(p.minecraft, true),
+    plugins: (p.minecraft.plugins || []).map(pl => ({...pl}))};
+}
+
+function minecraftVersions(p) {
+  const m = p.minecraft;
+  const currentVersion = m.version ? String(m.version).split('-')[0] : null;
+  return {current: m.version || null, currentVersion, javaMajor: m.javaMajor, hasWorld: !!m.hasWorld, versions: PAPER_VERSIONS};
+}
 
 function tailscaleJson(p) {
   const t = p.tailscale;
   return {enabled: p.core.tailscale, hostname: t.hostname, hasAuthKey: t.hasAuthKey, exitNode: t.exitNode, routes: t.routes, tags: t.tags,
-    serve: t.serve, proxy: t.proxy, proxyPort: 1055,
+    serve: t.serve, appRoutes: {...(t.appRoutes || {})}, proxy: t.proxy, proxyPort: 1055,
     status: !p.core.tailscale ? {state: 'Stopped'} : t.loggedOut
-      ? {error: null, state: 'NeedsLogin', authUrl: 'https://login.tailscale.com/a/1a2b3c4d5e6f', ips: [], dnsName: '', tailnet: '', peers: 0, peersOnline: 0, version: '1.90.4'}
+      ? {error: null, ...(t.vpnConflict ? {vpnConflict: {address: '100.90.80.70', key: 'conflictLoggedOut'}} : {}), state: 'NeedsLogin', authUrl: 'https://login.tailscale.com/a/1a2b3c4d5e6f', ips: [], dnsName: '', tailnet: '', peers: 0, peersOnline: 0, version: '1.90.4'}
       : {error: null, state: 'Running', authUrl: '', ips: ['100.101.102.103', 'fd7a:115c:a1e0::6a01:6667'], dnsName: `${t.hostname}.tail1234.ts.net.`.replace(/\.$/, ''),
-        tailnet: 'you@example.com', peers: 5, peersOnline: 3, version: '1.90.4', ...(t.serve !== 'off' ? {serveUrl: `https://${t.hostname}.tail1234.ts.net`} : {})}};
+        ...(t.vpnConflict ? {vpnConflict: {address: '100.90.80.70', key: 'conflictLoggedIn'}} : {}),
+        tailnet: 'you@example.com', peers: 5, peersOnline: 3, version: '1.90.4', ...(t.serve !== 'off' ? {serveUrl: `https://${t.hostname}.tail1234.ts.net`} : {}),
+        ...tailscaleServeRoutes(p)}};
+}
+
+/** Public Funnel listen ports the tailnet allows, in the order Homedroid prefers them. */
+const FUNNEL_PORTS = [8443, 10000];
+
+/**
+ * The Serve/Funnel routes TailscaleServeCore would apply for this phone: every saved app route
+ * on an installed app, a tailnet route on the app's own port, a Funnel route on 8443 or 10000.
+ * Funnel ports are handed out by app id, so an unchanged set keeps its addresses.
+ */
+function tailscaleServeRoutes(p) {
+  const saved = p.tailscale.appRoutes || {};
+  const wanted = p.apps.filter(a => a.installed && a.def.port > 0 && ['tailnet', 'funnel'].includes(saved[a.def.id]))
+    .map(a => ({app: a.def.id, mode: saved[a.def.id], port: a.def.port}))
+    .sort((x, y) => x.app.localeCompare(y.app));
+  const taken = new Set([443, ...wanted.filter(r => r.mode === 'tailnet').map(r => r.port)]);
+  const routes = wanted.map(r => {
+    if (r.mode !== 'funnel') return {...r, listen: r.port};
+    const listen = FUNNEL_PORTS.find(port => !taken.has(port));
+    if (listen) taken.add(listen);
+    return {...r, listen: listen || r.port};
+  });
+  return {routes, serveWarnings: tailscaleRouteConflicts(p.tailscale, routes)};
+}
+
+/** Warnings for listen ports two routes share, as TailscaleServeCore.conflicts phrases them. */
+function tailscaleRouteConflicts(t, routes) {
+  const byListen = new Map();
+  for (const r of routes) byListen.set(r.listen, [...(byListen.get(r.listen) || []), r.app]);
+  return [...byListen.keys()].sort((a, b) => a - b)
+    .filter(port => byListen.get(port).length > 1)
+    .map(port => `${byListen.get(port).join(', ')} both use port ${port}`);
+}
+
+/**
+ * The saved routes a settings save would produce from {appId: mode}: unknown apps and "off" are
+ * dropped, and every public route takes the first free Funnel port. Returns {routes, error}.
+ */
+function saveAppRoutes(p, body) {
+  const known = new Map(p.apps.filter(a => a.installed && a.def.port > 0).map(a => [a.def.id, a.def]));
+  const next = {};
+  for (const [app, mode] of Object.entries(body || {})) {
+    if (['tailnet', 'funnel'].includes(mode) && known.has(app)) next[app] = mode;
+  }
+  if (Object.values(next).filter(mode => mode === 'funnel').length > FUNNEL_PORTS.length) {
+    return {routes: null, error: 'Only two public app routes fit (ports 8443 and 10000)'};
+  }
+  return {routes: next, error: null};
 }
 
 function modules(p) {
@@ -320,29 +470,106 @@ function modules(p) {
     port: 8090, kind: 'core', installed: true, enabled: p.ai.enabled, state: p.ai.enabled ? 'running' : 'stopped'});
   core.push({id: 'wol', name: 'Wake on LAN', description: 'Wake computers at home from anywhere: the phone sends the magic packet on your network.',
     port: 0, kind: 'core', installed: true, enabled: p.wolEnabled, state: p.wolEnabled ? 'ready' : 'stopped'});
+  core.push({id: 'ir', name: 'IR blaster', description: "Send infrared codes from this phone's own emitter, for example from Home Assistant automations. Only on phones with an IR emitter.",
+    port: 0, kind: 'core', installed: true, enabled: p.ir.enabled && p.ir.available, available: p.ir.available,
+    state: !p.ir.available ? 'no IR emitter' : p.ir.enabled ? 'ready' : 'stopped'});
+  core.push({id: 'battery', name: 'Battery guard', description: 'For a phone that stays plugged in: switches a smart plug so the battery stays between two levels instead of sitting at 100%.',
+    port: 0, kind: 'core', installed: true, enabled: p.batteryGuard.enabled, state: p.batteryGuard.enabled ? 'ready' : 'stopped'});
+  core.push({id: 'solver', name: 'Cloudflare solver', description: "Passes Cloudflare's browser checks for Prowlarr with this phone's own WebView, so indexers behind them work. A FlareSolverr stand-in that only this phone can reach; Prowlarr and its indexers are connected to it for you.",
+    port: 0, kind: 'core', installed: true, enabled: p.solverEnabled, state: p.solverEnabled ? 'running' : 'stopped'});
   core.push({id: 'network', name: 'Network tools', description: 'Phone network, device discovery, DNS, TCP scans and speed tests.',
     port: 0, kind: 'core', installed: true, enabled: p.network.enabled, state: p.network.installing ? 'installing' : p.network.enabled ? 'ready' : 'stopped'});
   const apps = p.apps.map(a => {
     const def = a.def;
     const shared = def.storage?.shared ? p.apps.filter(x => x !== a && x.installed && x.def.storage?.shared === def.storage.shared).map(x => x.def.name) : [];
-    const o = {id: def.id, name: def.name, description: def.description, port: def.port, size: def.size || '', kind: 'app',
-      installed: a.installed, enabled: a.enabled, storageLabel: def.storage?.label ?? null, storageDir: a.storageDir, sharedWith: shared};
+    const o = {id: def.id, name: def.name, description: def.description, port: def.port, openable: def.openable !== false, size: def.size || '', kind: 'app',
+      installed: a.installed, enabled: a.enabled, hasConnection: a.installed && !!def.connection, storageLabel: def.storage?.label ?? null, storageDir: a.storageDir, sharedWith: shared};
+    o.setupNotice = a.installed && !!def.setupNotice && !a.setupNoticeDismissed;
     if (a.installed) o.update = a.update || {status: 'unknown', installedVersion: null, availableVersion: null, error: null, checkedAt: Math.floor(now() / 1000)};
-    if (a.installed && a.enabled && def.id === 'qbittorrent') o.notice = 'Web UI login: admin / Xk3pQ9mZ2 (temporary; set your own under Tools → Options → Web UI)';
-    if (a.installed && a.enabled && def.id === 'adguard') o.notice = 'Web UI login: admin / hd7Tq2Lw · DNS on port 1053; open the setup guide to point your devices at it';
+    if (a.installed && a.enabled && def.authSetup && a.loginPending) {
+      o.loginSetup = {pending: true, localOnly: true};
+      o.notice = a.notice || 'First-run setup required — port 13378 stays closed until you set up the admin login in Homedroid.';
+    } else if (a.installed && a.enabled && a.notice) {
+      o.notice = a.notice;
+    }
+    // Generated logins are masked in polled status (like Dashboard.modules()); GET /api/modules/<id>/notice has the real text.
+    if (a.installed && a.enabled && LOGIN_NOTICES[def.id]) { o.notice = loginNotice(def.id, true); o.hasLoginNotice = true; }
+    if (a.installed && a.enabled && def.id === 'vaultwarden') o.notice = 'HTTPS required (Cloudflare Tunnel or Tailscale). See Web dashboard → Modules → Vaultwarden → Setup guide; admin token: /var/lib/vaultwarden/.admin-token. New installs have sign-up off: open /admin and invite your own email to create the first account';
+    if (a.installed && def.id === 'minecraft') {
+      o.server = minecraftState(p);
+      if (a.enabled && !p.minecraft.eula) o.notice = 'The Minecraft EULA has to be accepted before the server can start. Accept it from this card, or set eula=true in the Minecraft folder under Files.';
+    }
     o.services = serviceNames(def);
+    if (a.installed && a.enabled && def.id === 'minecraft' && !p.minecraft.eula) {
+      // The run script exits on the EULA gate, so the supervisor reports a crash loop.
+      return {...o, state: 'backoff', restarts: 3};
+    }
     const ds = o.services.map(n => daemon(p, n));
-    if (ds.some(x => !x)) return {...o, state: 'stopped'};
-    const order = ['running', 'starting', 'stopped', 'backoff'];
+    if (ds.every(x => !x)) return {...o, state: 'stopped'};
+    if (ds.some(x => !x || x.state === 'stopping')) {
+      return {...o, state: 'stopping', restarts: ds.filter(Boolean).reduce((s, x) => s + x.restarts, 0)};
+    }
+    const order = ['running', 'starting', 'backoff'];
     const worst = ds.reduce((w, x) => order.indexOf(x.state) > order.indexOf(w.state) ? x : w);
     return {...o, state: worst.state, restarts: ds.reduce((s, x) => s + x.restarts, 0)};
   });
   // Typical memory and CPU use, as Dashboard.kt adds it from assets/resources.json.
   const res = JSON.parse(fs.readFileSync(path.join(ASSETS, 'resources.json'), 'utf8'));
   for (const m of [...core, ...apps]) if (res[m.id]) m.resources = res[m.id];
-  return {core, apps, job: job(p), updateChecking: !!p.updateChecking};
+  return {core, apps, job: job(p), updateChecking: !!p.updateChecking, alpineMigration: alpineMigration(p)};
 }
+/** As AlpineBranchCore.bigJumps: the big package jumps worth naming, for installed modules only. */
+function alpineJumps(ids) {
+  const out = [];
+  if (ids.includes('jellyfin')) out.push('jellyfin');
+  if (ids.includes('adguard')) out.push('adguard');
+  if (ids.includes('jellyfin') || ids.includes('homeassistant')) out.push('ffmpeg');
+  return out;
+}
+/** As Dashboard.alpineMigrationJson: a phone whose Alpine is still on 3.24 until its first apk update. */
+function alpineMigration(p) {
+  const pending = !!p.alpineMigrationPending;
+  const installed = p.apps.filter(a => a.installed);
+  return {pending, from: pending ? '3.24' : null, to: '3.25',
+    apkApps: pending ? installed.filter(a => a.def.update?.kind === 'apk').map(a => a.def.id) : [],
+    jumps: pending ? alpineJumps(installed.map(a => a.def.id)) : []};
+}
+const ALPINE_REFUSED = 'This update moves Alpine Linux to 3.25 and upgrades every installed Alpine package (Jellyfin, AdGuard Home and ffmpeg can jump major versions). Back up first, then confirm the update.';
 const job = p => ({title: p.job.title, running: p.job.running, error: p.job.error, log: p.job.log.slice(-200)});
+
+/** The diagnostics report as DiagnosticsCore.format lays it out; synthetic, and redacted the way the phone's report is. */
+function diagnostics(p, stamp = new Date()) {
+  const iso = stamp.toISOString().replace(/\.\d+Z$/, 'Z'), mb = n => `${Math.round(n)} MB`;
+  const up = Math.floor((now() - p.bootAt) / 1000), d = Math.floor(up / 86400), h = Math.floor(up % 86400 / 3600), m = Math.floor(up % 3600 / 60);
+  const lines = [
+    'Homedroid diagnostics', `Generated: ${iso}`, 'Passwords, keys, tokens, public IP addresses, emails and device IDs are removed from the logs. Read the report before you share it.', '',
+    '== App ==', `Version: ${p.version} (11000)`, '',
+    '== Device ==', `Model: ${p.model}`, `Android: ${p.android} (SDK 34)`, 'ABI: arm64-v8a, armeabi-v7a, armeabi',
+    `RAM: ${mb(p.ramTotalMb * 0.38)} free of ${mb(p.ramTotalMb)}`, `Storage: ${mb(p.storageFreeMb)} free of ${mb(p.storageTotalMb)}`,
+    `Battery: ${p.battery}%, ${p.charging ? 'charging' : 'not charging'}, ${Number(p.metrics.batteryTemp).toFixed(1)} C`, '',
+    '== Server ==', 'Running: yes', `Uptime: ${d ? `${d}d ` : ''}${d || h ? `${h}h ` : ''}${m}m`, `Logs: ${p.memoryOnlyLogs ? 'memory only' : 'saved to storage'}`, '',
+    '== Modules ==',
+  ];
+  const installed = p.apps.filter(a => a.installed);
+  if (!installed.length) lines.push('(none installed)');
+  for (const a of installed) {
+    const dm = daemon(p, serviceNames(a.def)[0]);
+    lines.push(`${a.def.id}: ${dm ? dm.state : 'stopped'}${a.update ? `, update: ${a.update.status}` : ''}`);
+  }
+  lines.push('', '== Job ==', `Title: ${p.job.title || '(none)'}`, `Running: ${p.job.running ? 'yes' : 'no'}`, `Error: ${p.job.error || '(none)'}`, 'Log:');
+  const jobLog = p.job.log.slice(-100);
+  (jobLog.length ? jobLog : ['(no output)']).forEach(l => lines.push('  ' + l));
+  lines.push('', '== Services ==');
+  const names = serviceList(p);
+  if (!names.length) lines.push('(none running)');
+  for (const n of names) {
+    const dm = daemon(p, n);
+    lines.push(`-- ${n}: ${dm.state}, ${dm.restarts} restarts --`);
+    (logs(p, n)?.lines.slice(-60) || ['(no output)']).forEach(l => lines.push('  ' + l));
+  }
+  lines.push('', '== Cloudflare solver log ==', '  (no output)');
+  return lines.join('\n') + '\n';
+}
 
 function deployJson(p, x, withState = true) {
   const dmn = daemon(p, 'deploy-' + x.id);
@@ -356,7 +583,7 @@ function deployJson(p, x, withState = true) {
 }
 const deploys = p => p.deploys.map(x => deployJson(p, x));
 
-const settings = p => ({autostart: p.autostart, cameraEnabled: p.cameraEnabled, wolEnabled: p.wolEnabled, dashboardPort: 8800, sshPort: p.sshPort, appsDns: p.appsDns, webPort: 8080});
+const settings = p => ({autostart: p.autostart, memoryOnlyLogs: p.memoryOnlyLogs, cameraEnabled: p.cameraEnabled, wolEnabled: p.wolEnabled, irEnabled: p.ir.enabled && p.ir.available, dashboardPort: 8800, sshPort: p.sshPort, appsDns: p.appsDns, webPort: 8080, viewerPasswordSet: Boolean(p.viewerPassword)});
 
 const LOG_LINES = {
   sshd: () => pick(['Accepted publickey for u0_a312 from 192.168.1.23', 'session opened', 'sftp subsystem started', 'Connection closed by 192.168.1.23']),
@@ -366,6 +593,8 @@ const LOG_LINES = {
   qbittorrent: () => `(N) ${stamp()} - ${pick(['Torrent finished: ubuntu-24.04-desktop-amd64.iso', 'Successfully listening on IP: 0.0.0.0, port: 6881', 'UPnP/NAT-PMP support: ON'])}`,
   homeassistant: () => pick(['ERROR (MainThread) [homeassistant.setup] Setup failed for bluetooth: Unable to set up dependencies', 'Traceback (most recent call last):', 'exit status 1; restarting in 30 s']),
   adguard: () => `${stamp()} [info] ${pick(['dnsproxy: starting', 'blocked doubleclick.net for 192.168.1.23', 'filter list updated: 142,331 rules'])}`,
+  syncthing: () => `${stamp()} INF ${pick(['GUI and API listening (address="[::]:8384")', 'TCP listener starting (address="[::]:22000")', 'Completed initial scan of sendreceive folder "Notes"'])}`,
+  vaultwarden: () => `[${stamp()}][vaultwarden::api::core][INFO] ${pick(['Rocket has launched from http://127.0.0.1:8000', 'POST /identity/connect/token => 200 OK', 'GET /api/sync => 200 OK'])}`,
   'ai-llama': () => pick(['srv  update_slots: all slots are idle', 'slot launch_slot_: id 0 | task 41 | processing task', 'prompt eval time = 812.11 ms / 211 tokens', 'eval time = 4120.07 ms / 72 tokens (17.47 tokens per second)']),
 };
 function logs(p, name) {
@@ -404,7 +633,7 @@ function aiJson(p) {
   if (recommended) { recommended.recommended = true; recommended.reason = 'The best model this phone runs comfortably and quickly enough'; }
   return {
     enabled: a.enabled, running: a.enabled, port: 8090, key: a.key, ips: p.ips, ramTotalMb: ram, cores: p.metrics.cores,
-    localSupported: a.localSupported, runtimeInstalled: a.runtimeInstalled, runtimeOutdated: a.runtimeOutdated, runtimeBytes: a.runtimeBytes,
+    localSupported: a.localSupported, localUnsupported: a.localUnsupported, runtimeInstalled: a.runtimeInstalled, runtimeOutdated: a.runtimeOutdated, runtimeBytes: a.runtimeBytes,
     runtimeAbi: 'arm64-v8a', device: a.device, devices: a.runtimeInstalled ? a.devices : [], benchmark: a.benchmark,
     localModel: a.localModel, localState, localError: localState === 'loading' ? 'Loading model' : null,
     contextSize: a.contextSize, threads: a.threads, effectiveThreads: a.threads || 4, fallback: a.fallback,
@@ -426,6 +655,21 @@ function nextRun(s) {
   return t.getTime();
 }
 
+/** GET /api/battery-guard, with the state worked out as BatteryGuardCore.state does. */
+function batteryGuardJson(p) {
+  const g = p.batteryGuard, level = p.battery, charging = p.charging, configured = !!(g.onUrl && g.offUrl);
+  const due = (charging && level >= g.high) || (!charging && level <= g.low);
+  const state = !g.enabled ? 'off' : !configured ? 'needs_setup' : due ? 'waiting' : charging ? 'charging' : 'holding';
+  // Like the phone, the mock keeps the addresses to itself and answers with their masked form.
+  return {enabled: g.enabled, state, battery: {level, charging, tempC: p.metrics.batteryTemp}, low: g.low, high: g.high, method: g.method, onUrl: maskUrl(g.onUrl), offUrl: maskUrl(g.offUrl), last: g.last};
+}
+/** BatteryGuardCore.mask: scheme, host and port; anything after them becomes "…". */
+function maskUrl(url) {
+  if (!url) return '';
+  let u; try { u = new URL(url); } catch { return '…'; }
+  const rest = (u.pathname && u.pathname !== '/') || u.search || u.hash || u.username || u.password;
+  return u.protocol + '//' + u.host + (rest ? '/…' : '');
+}
 function wolJson(p) {
   return {devices: p.wol.map(x => ({...x, ...(x.host ? {online: x.host.endsWith('.40') ? Math.random() < 0.9 : x.host.endsWith('.10')} : {})})),
     broadcasts: ['192.168.1.255']};
@@ -445,6 +689,36 @@ function networkJson(p) {
   };
 }
 
+/** GET /api/ir (IrCore.status). */
+function irJson(p) {
+  return {available: p.ir.available, enabled: p.ir.enabled && p.ir.available, frequencies: p.ir.ranges,
+    limits: {maxPattern: 1024, maxValueUs: 1_000_000, maxTotalUs: 2_000_000}};
+}
+/** The request checks of IrCore.parseRequest for {frequency, pattern}; Pronto is accepted when it is four-digit hex words with a matching length. */
+function irParse(b, ranges) {
+  let frequency, pattern;
+  const err = error => ({error});
+  if (b.pronto !== undefined && (b.frequency !== undefined || b.pattern !== undefined)) return err('Send either a Pronto code or a frequency and pattern, not both');
+  if (b.pronto !== undefined) {
+    if (typeof b.pronto !== 'string') return err('pronto must be a string');
+    const w = b.pronto.trim().split(/\s+/).filter(Boolean);
+    if (w.length < 6 || !w.every(x => /^[0-9a-fA-F]{4}$/.test(x))) return err('Pronto words are four hex digits, like 006D');
+    const v = w.map(x => parseInt(x, 16));
+    if (v[0] !== 0 || v[1] === 0 || w.length !== 4 + 2 * (v[2] + v[3]) || v[2] + v[3] === 0) return err("The Pronto code's header doesn't match");
+    const period = v[1] * 0.241246;
+    frequency = Math.round(1e6 / period);
+    pattern = v.slice(4, 4 + 2 * (v[2] || v[3])).map(x => Math.max(1, Math.round(x * period)));
+  } else {
+    ({frequency, pattern} = b);
+    if (!Number.isInteger(frequency)) return err('The frequency must be a whole number of hertz');
+    if (!Array.isArray(pattern) || !pattern.every(Number.isInteger)) return err('The pattern must be a list of microsecond durations');
+  }
+  if (!ranges.some(r => frequency >= r.min && frequency <= r.max)) return err("The frequency must be within the emitter's range");
+  if (!pattern.length || pattern.length > 1024) return err('The pattern needs 1 to 1024 values');
+  if (pattern.some(x => x < 1 || x > 1_000_000)) return err('Each pattern value must be 1–1000000 microseconds');
+  if (pattern.reduce((a, c) => a + c, 0) > 2_000_000) return err('The whole signal can last at most 2 seconds');
+  return {frequency, pattern};
+}
 function cameraJson(p) {
   const c = p.camera;
   return {armed: c.armed, busy: c.busy, recording: c.recording, selected: c.live ? null : c.selected, torch: c.torch, live: c.live,
@@ -550,9 +824,11 @@ function macroLooks() {
 
 module.exports = {
   MACRO_ASSET_IDS, macroAssets, macroLooks,
-  ASSETS, VERSION, CORE, AI_CATALOG, now, rand, pick, hex, clamp,
-  createPhone, createCluster, startJob, installLines, bump, walk, treeSize,
-  status, services, serviceList, daemon, modules, job, deploys, deployJson, settings, logs, tailscaleJson,
-  aiJson, aiModels, aiAlias, routinesJson, nextRun, wolJson, networkJson, cameraJson, cameraState, updateJson,
+  LOGIN_NOTICES, loginNotice, ASSETS, VERSION, CORE, AI_CATALOG, now, rand, pick, hex, clamp,
+  createPhone, createCluster, startJob, installLines, bump, halt, isStopping, walk, treeSize,
+  status, ALPINE_REFUSED, alpineMigration, services, serviceList, daemon, modules, job, diagnostics, deploys, deployJson, settings, logs, tailscaleJson,
+  minecraftServer, minecraftState, minecraftLoad, minecraftVersions, MINECRAFT_PRESETS, PAPER_VERSIONS, paperJavaForVersion,
+  tailscaleServeRoutes, tailscaleRouteConflicts, saveAppRoutes, FUNNEL_PORTS,
+  aiJson, aiModels, aiAlias, routinesJson, nextRun, wolJson, batteryGuardJson, maskUrl, networkJson, cameraJson, cameraState, irJson, irParse, updateJson,
   frame, pcm, wav, crc32, serviceNames,
 };

@@ -66,8 +66,44 @@ Choose the highest-priority driver that works cleanly inside unrooted Android/pr
 
 - **Job serialization:** Single (`POST /api/modules/<id>/update`) and batch (`POST /api/modules/update-all`) updates run sequentially on `ServerService`'s single-threaded `installer` executor and publish progress through `Jobs`.
 - **`Update all` contract:** Must target only installed apps with status `outdated` (never `current`, `checking`, `error`, or `unknown`), update them one by one, continue past individual app failures with a combined summary (`AppUpdatesCore.formatBatchSummary`), and invalidate + refresh `AppUpdates` after `Jobs.finish`.
-- **Supervisor restart model:** Batch updates currently batch `shutdown(); launch()` once before and once after the loop (Option 3A). Keep `Supervisor.kt` untouched unless implementing full per-daemon rolling restarts (Option 3B).
+- **Supervisor restart model:**
+  - Prefer `ServerService.reconcile(ctx)` for module enable/disable, install/uninstall, single update, clear data, move, storage changes, deployments, and core/service/AI setting changes so unchanged daemons keep running. Pass `forceRestart` only when on-disk config files or external binaries change without altering `Spec` (e.g., AI runtime upload/install, `runDeployJob`, `ACTION_CLEAR`, `ACTION_UPDATE`). Reserve `ServerService.restart(ctx)` (`POST /api/server/restart`) strictly for explicit full server restarts.
+  - Keep `Spec` (`SupervisorCore.kt`) deterministic (`data class` compared by value in `SupervisorCore.plan`): never put per-call random values, timestamps, or non-deterministic ordering into `Spec.command`, `Spec.env`, or `Spec.workdir` (persist generated secrets once on disk, e.g., `Apps.secret`).
+  - Handle live side effects outside `Spec`: `reconcileSupervisor` calls `refreshAlpine` (updating Alpine/image `resolv.conf` and `/proc/meminfo` when Alpine is installed) and `syncDomainsAndGate` (live-syncing domain auth gates); Tailscale hostname/authKey and Serve/Funnel route edits call `Tailscale.apply()` without restarting `tailscaled` (and `reconcileSupervisor` runs `Tailscale.apply()` whenever `tailscaled` is in `plan.toStart`).
+  - **`Update all` / `apk` upgrade policy (replaces the earlier Option 3A full `shutdown(); launch()`):** Both single-app `ACTION_UPDATE` and `Update all` use `SupervisorCore.updateRestartGroup` to pause (`PausedApps`) and restart only target apps plus sibling installed `apk`-kind apps while `apk upgrade` runs (because `apk upgrade` replaces their primary packages/assets on disk and updates their `AppUpdates` status to `current`). Stamp apps, OCI/PyPI/manual apps, Alpine deploys, AI, and core daemons intentionally keep running during `apk upgrade`. `Supervisor.halt` stops multiple daemons under one shared `GRACE_MS` deadline (plus a short `KILL_WAIT_MS` reap window) before removing them from `daemons`. Keep pure diff/grouping/state logic in `SupervisorCore.kt` paired with `SupervisorCoreTest.kt`.
 - **Web & Phone UI parity:** `#modules` in `dashboard.html` and `AppsActivity.kt` must handle all five statuses consistently (`outdated`: enabled primary Update; `current`: disabled "Up to date"; `checking`: disabled "Checking…"; `error`: warning notice + clickable warning Update fallback; `unknown`: enabled default Update).
+
+## Localization (i18n)
+
+Read `docs/i18n.md` before adding or changing user-facing copy. **Every new user-visible UI string
+must be internationalizable from its first change.** Do not add visible copy as a literal and plan
+to translate it later.
+
+- Android: add every visible string to the English base resources and the matching resource file
+  under each supported locale (currently `values-pt-rBR/`) in the same change. This includes
+  `strings.xml`, widget/manifest labels, descriptions and accessibility text; use `getString(R.string.key)`
+  or `resources.getQuantityString(...)` at call sites. English is the source catalogue and fallback;
+  a fresh app defaults to English, and PT-BR remains selectable.
+- Website and web UI: put copy in the surface's locale catalogue/locale route and provide the same
+  UI in English and PT-BR for any new or changed page/component. Follow the route/catalogue pattern
+  documented in `docs/i18n.md`; keep the language selector, canonical URLs and `hreflang` links in
+  sync. Do not create language-specific FAQ questions as a substitute for locale selection.
+- Keep all supported catalogues in parity for keys, placeholders, plurals and accessible names;
+  Android lint must pass without suppressing missing translations for visible strings.
+  New language catalogues must include every visible string for that surface before the language is
+  offered. A missing entry may use English fallback only when the surface's documented fallback
+  mechanism is in use; it must not silently omit the key from a supported catalogue.
+- **Use resources at call sites:** no user-facing literal in Android `design.*`, sheet titles,
+  snackbars, content descriptions or validation messages. Preserve placeholders (`%1$s`, `%1$d`)
+  exactly; use `<plurals>` for counts.
+- **Migrate whole screens, not lines.** Add an Android screen to `tests/i18n-migrated.txt` only
+  when every visible string is translated.
+- **Do not translate:** app ids, JSON keys, API names, shell/log output, user data, upstream product
+  names (Caddy, Tailscale, Cloudflare, MCP, SSH, SFTP, SOCKS5, APK) or URLs.
+- **Verify** catalogue parity and page routes with `node --test tests/i18n.test.cjs`, all Node tests,
+  and Android resource/unit checks as described in `docs/i18n.md`. Update its coverage table and
+  README/site copy for actual shipped coverage. Never claim full product localization while any
+  major surface remains English.
 
 ## Testing Standards
 
@@ -85,7 +121,57 @@ When changing `apps.json`, `media-stack.sh`, or module endpoints:
   ```sh
   node --test tests/*.test.cjs
   ```
-- Run Kotlin compilation and JVM unit tests:
+- Run Kotlin compilation, JVM unit tests, and Android lint (when changing Android code/resources):
   ```sh
-  source tools/dev.sh && ./gradlew testDebugUnitTest compileDebugKotlin
+  source tools/dev.sh && ./gradlew testDebugUnitTest compileDebugKotlin lintDebug
   ```
+
+## Adding a module and opening a pull request
+
+1. **Start with the catalog.** Find a similar app in `app/src/main/assets/apps.json` and use the
+   update driver hierarchy above. Check the upstream license, supported CPU architectures, default
+   port, launch command and data paths. For OCI images, check the image manifest and pin a version
+   or digest. Homedroid unpacks images and launches processes through `proot`, so check entrypoint
+   assumptions such as root privileges, Linux capabilities, mounts and low ports. Reuse the
+   catalog's services, env and binds. Keep durable configuration and databases in `@data` and
+   use `@storage` for a library that users can move to another volume.
+   - New catalog modules are isolated by default under `Supervisor.reconcile`: no wiring in
+     `Supervisor.kt` or `ServerService.kt` is needed, and there is no manual restart-group field
+     in `apps.json`. Grouping happens automatically only for real shared dependencies (`services`,
+     `storageShared`, and `update.kind == "apk"` when `apk upgrade` runs).
+   - Keep `Spec` inputs (command, env, binds, persisted secrets) deterministic so unrelated
+     reconciles normally leave the module running (exception: adding/removing storage volumes or
+     granting All Files Access changes every `proot` `-b` mount argument, so the next reconcile
+     restarts all `proot` daemons).
+   - Multi-service modules (`services` array) start/stop together via `app.serviceNames`; apps
+     sharing `storageShared` restart together automatically when the shared storage folder changes;
+     set `update.kind` accurately because single and batch `apk` updates restart sibling `apk` apps.
+   - If a module modifies on-disk config outside `Spec`, restart only that module's daemons
+     (`Daemon.restart()` or `ServerService.reconcile(ctx, forceRestart = app.serviceNames)`), never
+     `ServerService.restart(ctx)`.
+2. **Wire up the existing surfaces.** Add the module to `resources.json`, the dashboard mock and
+   relevant catalog tests. Bundle its dashboard logo under `app/src/main/assets/module-icons/<id>.png`
+   (and list it in `MODULE_LOGOS` in `dashboard.html`, `THIRD_PARTY.md`, and `app/src/main/assets/module-icons/LICENSES.txt`).
+   Update the README service and resource tables and describe first-run setup, media paths and
+   access requirements. Keep the English and PT-BR homepage copy in sync and follow `docs/i18n.md`
+   for any Android or dashboard strings.
+3. **Exercise the shipped install path.** Use `tools/setup-dev.sh --emulator` if needed, then
+   `source tools/dev.sh && ./gradlew assembleDebug`. Install the debug APK on a test emulator,
+   start Homedroid, and use `adb forward tcp:8800 tcp:8800` to reach the web dashboard. Install
+   the module from its card, open its UI, complete first-run setup and exercise the core feature
+   with disposable data. Restart the module and confirm its data persists. Verify that installing,
+   toggling (disable/enable), updating, and uninstalling the module leaves other running services
+   online with unchanged PIDs and no "Stopped" flash on sibling modules. Check its logs and
+   update status. Test a physical device separately when an ABI or hardware feature matters.
+4. **Measure and capture.** Sample module process PSS and CPU over a stated interval at idle
+   and during a representative workload. Reuse the process sampling in `tools/bench.py` and
+   identify the module's processes separately from the rest of Homedroid. Record Android version,
+   ABI, test hardware and workload. Keep the same resource estimate in the asset, README and
+   website. Capture a screenshot from the running module on the emulator after a successful test.
+   Store screenshots, logs and measurement output outside the checkout while working.
+5. **Review and open the PR.** Run the sync checklist above and, for new UI copy, the resource
+   and lint checks in `docs/i18n.md`. Review the staged diff and keep runtime data, secrets and test
+   evidence out of commits. When authorized, push the feature branch to your fork and open a PR
+   against the upstream default branch with `gh pr create --body-file <path>`. Include the issue
+   reference, setup and storage choices, test results, resource measurements and screenshot
+   attachments in the description. Check the published description and changed-files list.

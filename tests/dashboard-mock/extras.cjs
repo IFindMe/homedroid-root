@@ -239,7 +239,7 @@ function fwAllowsServer(rules, scope, ip) {
 }
 function firewallRoute(x, s, method, b, res, send) {
   const you = '192.168.1.23';
-  if (method === 'GET') return send(res, {rules: x.firewall, you});
+  if (method === 'GET') return send(res, {rules: x.firewall, you, panel: false});
   if (method !== 'POST') return false;
   const rules = b.rules || [];
   if (rules.length > 200) fail(400, "That's more than 200 rules");
@@ -252,11 +252,13 @@ function firewallRoute(x, s, method, b, res, send) {
   });
   if (!fwAllowsServer(out, 'dashboard', you)) fail(409, `These rules would block your own address (${you}) from the dashboard`);
   if (out.some(r => r.cidr === '10.66.66.0/24' && r.action === 'deny' && r.scope !== 'dashboard')) fail(409, 'Caddy rejected the web rules: simulated Caddy error');
-  x.firewall = out; return send(res, {rules: out, you});
+  x.firewall = out; return send(res, {rules: out, you, panel: false});
 }
 
-function domainsRoute(x, s, method, b, url, res, send, F2) {
+function domainsRoute(x, s, method, b, url, res, send, F2, p) {
   if (method === 'GET' && !s.length) return send(res, {domains: x.domains, error: x.domainsError, config: '/data/data/dev.homedroid/files/etc/Caddyfile.d/homedroid-domains.caddy'});
+  // Like Domains.logs: with logs kept in memory only, Caddy discards the access log.
+  if (method === 'GET' && s[0] === 'logs' && p?.memoryOnlyLogs) return send(res, {entries: []});
   if (method === 'GET' && s[0] === 'logs') {
     x.logs.push(...Array.from({length: 2}, (_, i) => ({...x.logs[(Date.now() + i) % x.logs.length], time: Date.now() - i * 900})));
     const host = url.searchParams.get('host'), status = (url.searchParams.get('status') || '').replace(/xx$/, ''), limit = Math.min(1000, +url.searchParams.get('limit') || 100);
@@ -734,7 +736,7 @@ function route(x, p, s, method, b, raw, url, res, send, ctx) {
   const area = s[0], rest = s.slice(1);
   if (area === 'db') return dbRoute(x, rest, method, b, url, res, send);
   if (area === 'docs') return docsRoute(x, rest, method, b, url, res, send);
-  if (area === 'domains') return domainsRoute(x, rest, method, b, url, res, send);
+  if (area === 'domains') return domainsRoute(x, rest, method, b, url, res, send, null, p);
   if (area === 'ddns') {
     if (method === 'GET' && !rest.length) return send(res, {entries: x.ddns.map(pub)});
     if (method === 'POST' && !rest.length) return send(res, ddnsUpsert(x, b));

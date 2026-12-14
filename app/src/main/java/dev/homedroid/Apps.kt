@@ -8,9 +8,9 @@ import java.io.File
 /**
  * One process of a multi-service app. It runs in the pulled [image] (a key of
  * [AppDef.images]) or, without one, in Alpine. [run] replaces the image's own command;
- * [args] are appended to it. [binds] map "@data/<dir>" (kept in files/appdata/<app>/<dir>) or
- * "@storage" (the app's data location) onto guest paths. Env values may use {{secret}}, a
- * random per-app password.
+ * [args] are appended to it. [binds] map "@data/<dir>" (kept in files/appdata/<app>/<dir>),
+ * "@storage" (the app's data location), or "@helpers" (Homedroid helper scripts) onto guest
+ * paths. Env values may use {{secret}}, a random per-app password.
  */
 class ServiceDef(
     val name: String,
@@ -20,6 +20,12 @@ class ServiceDef(
     val env: Map<String, String>,
     val binds: List<Pair<String, String>>,
     val sysvipc: Boolean,
+)
+
+/** Declarative first-run login protection/setup driver for an app, e.g. "audiobookshelf". */
+class AuthSetupSpec(
+    val kind: String,
+    val dataDir: String = "",
 )
 
 /** How an app's updates are detected: "apk", "oci", "stamp", "pypi", or "manual". */
@@ -64,6 +70,15 @@ class AppDef(
     /** Registry architectures the app supports; empty means all. */
     val arches: List<String>,
     val update: UpdateSpec = UpdateSpec(if (images.isNotEmpty()) "oci" else "manual"),
+    /** Whether the app can be opened directly via http://<host>:<port>. */
+    val openable: Boolean = true,
+    val authSetup: AuthSetupSpec? = null,
+    /** Connection credentials for services without their own web UI. */
+    val connection: ModuleConnection? = null,
+    /** The first-run wizard makes the first visitor the admin: show a dismissible "finish setup" notice. */
+    val setupNotice: Boolean = false,
+    /** Values read from files into `{name}` in [noticeText]: a generated login shown without being logged. */
+    val noticeFields: List<NoticeField> = emptyList(),
 ) {
     /** Supervisor names of this app's processes. */
     val serviceNames get() = if (services.isEmpty()) listOf(id) else services.map { "$id-${it.name}" }
@@ -124,6 +139,13 @@ class Apps(ctx: Context, private val paths: Paths) {
 
     fun installed() = catalog.filter(::isInstalled)
 
+    /** The app's notice with its login read from the files it keeps (never from its log); null if none or not generated yet. */
+    fun fileNotice(app: AppDef, alpineRoot: File, mask: Boolean = false): String? {
+        val text = app.noticeText ?: return null
+        if (app.noticeFields.isEmpty()) return null
+        return NoticeCore.render(text, app.noticeFields, mask) { SecretFileCore.read(alpineRoot, dataDir(app), it.path, it.pattern) }
+    }
+
     fun markInstalled(app: AppDef, on: Boolean) {
         val marker = File(dir, app.id)
         if (on) marker.writeText("") else marker.delete()
@@ -149,14 +171,39 @@ class Apps(ctx: Context, private val paths: Paths) {
                     storagePath = o.optJSONObject("storage")?.getString("path"),
                     storageLabel = o.optJSONObject("storage")?.optString("label"),
                     storageShared = o.optJSONObject("storage")?.optString("shared")?.ifEmpty { null },
-                    noticePattern = o.optJSONObject("notice")?.getString("pattern")?.let(::Regex),
+                    noticePattern = o.optJSONObject("notice")?.optString("pattern")?.ifEmpty { null }?.let(::Regex),
                     noticeText = o.optJSONObject("notice")?.getString("text"),
+                    noticeFields = noticeFields(o.optJSONObject("notice")?.optJSONObject("fields")),
                     images = images,
                     services = o.optJSONArray("services")?.let { a -> (0 until a.length()).map { service(a.getJSONObject(it)) } }.orEmpty(),
                     arches = o.optJSONArray("arches")?.strings().orEmpty(),
                     update = updateSpec(o.optJSONObject("update"), images),
+                    openable = o.optBoolean("openable", true),
+                    authSetup = authSetupSpec(o.optJSONObject("authSetup")),
+                    setupNotice = o.optBoolean("setupNotice", false),
+                    connection = o.optJSONObject("connection")?.let { connection ->
+                        ModuleConnection(connection.getString("username"), connection.getString("passwordFile"))
+                    },
                 )
             }
+        }
+
+        private fun noticeFields(o: JSONObject?): List<NoticeField> {
+            if (o == null) return emptyList()
+            return o.keys().asSequence().sorted().map { name ->
+                val f = o.getJSONObject(name)
+                NoticeField(name, f.getString("file"), f.optString("pattern").ifEmpty { null }?.let { Regex(it, RegexOption.MULTILINE) })
+            }.toList()
+        }
+
+        private fun authSetupSpec(o: JSONObject?): AuthSetupSpec? {
+            if (o == null) return null
+            val kind = o.optString("kind").trim()
+            if (kind.isEmpty()) return null
+            return AuthSetupSpec(
+                kind = kind,
+                dataDir = o.optString("dataDir").trim().trim('/'),
+            )
         }
 
         private fun updateSpec(o: JSONObject?, images: Map<String, String>): UpdateSpec {

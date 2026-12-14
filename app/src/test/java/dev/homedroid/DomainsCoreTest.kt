@@ -107,12 +107,39 @@ class DomainsCoreTest {
         assertEquals(fw.count { it == '{' }, fw.count { it == '}' })
     }
 
+    @Test fun memoryOnlyLogsDiscardTheAccessLogButKeepTheSnippet() {
+        val site = Site("blog.example.com", "abc123", emptyMap(), emptyList(), Upstream.Proxy(4000))
+        val saved = DomainsCore.caddyConfig(listOf(site), null, "/data/files/logs/caddy-access.log")
+        val memory = DomainsCore.caddyConfig(listOf(site), null, null)
+        // The snippet stays defined: the default site, every domain and maybe the user's Caddyfile import it.
+        assertTrue(memory.startsWith("# Managed by Homedroid"))
+        assertTrue(memory.contains("(homedroid-log) {\n\tlog {\n\t\toutput discard\n\t}\n}\n"))
+        assertFalse(memory.contains("output file"))
+        assertFalse(memory.contains("caddy-access.log"))
+        assertTrue(memory.contains("(homedroid-site) {\n\timport homedroid-log\n}"))
+        assertTrue(memory.contains("http://blog.example.com:8080 {\n\timport homedroid-log\n"))
+        assertEquals(memory.count { it == '{' }, memory.count { it == '}' })
+        // Only the snippet differs, so switching reloads Caddy with the same sites.
+        assertEquals(saved.substringAfter("(homedroid-site)"), memory.substringAfter("(homedroid-site)"))
+    }
+
+    @Test fun earlierCfConnectingIpTrustIsRemovedInPlace() {
+        val old = default.replaceFirst("{\n", "{\n\tservers {\n\t\ttrusted_proxies static 127.0.0.1/8 ::1\n\t\tclient_ip_headers Cf-Connecting-Ip X-Forwarded-For\n\t}\n")
+        assertTrue(old.contains("Cf-Connecting-Ip"))
+        val out = DomainsCore.ensureCaddyfile(old)
+        assertFalse(out.contains("Cf-Connecting-Ip"))
+        assertTrue(out.contains("\t\tclient_ip_headers X-Forwarded-For\n"))
+        assertEquals(out, DomainsCore.ensureCaddyfile(out))
+    }
+
     @Test fun caddyfileImportIsAddedOnce() {
         val once = DomainsCore.ensureCaddyfile(default)
         assertEquals(once, DomainsCore.ensureCaddyfile(once))
         assertEquals(1, Regex("""import Caddyfile\.d/\*\.caddy""").findAll(once).count())
         assertTrue(once.contains("auto_https off"))
         assertTrue(once.contains("trusted_proxies static 127.0.0.1/8 ::1"))
+        assertTrue(once.contains("client_ip_headers X-Forwarded-For"))
+        assertFalse("a client-sent Cf-Connecting-Ip must not name the visitor", once.contains("Cf-Connecting-Ip"))
         // The import sits after the global options and before the site, which uses its snippet.
         val lines = once.lines()
         val closeGlobal = lines.indexOf("}")
@@ -195,5 +222,30 @@ class DomainsCoreTest {
         assertEquals(listOf(5000L, 2000L), DomainsCore.filterLogs(lines, null, "4xx", 100).map { it.getLong("time") })
         assertEquals(listOf(3000L), DomainsCore.filterLogs(lines, "a.com", "5", 100).map { it.getLong("time") })
         assertEquals(listOf(5000L, 2000L), DomainsCore.filterLogs(lines, "", "404", 100).map { it.getLong("time") })
+    }
+
+    @Test fun pendingLoginBlockGatesAppAndPortTargetsUntilConfigured() {
+        val abs = AppDef(
+            id = "audiobookshelf", name = "Audiobookshelf", description = "d", port = 13378, size = "430 MB",
+            install = "true", uninstall = "true", data = emptyList(), run = emptyList(), env = emptyMap(),
+            storagePath = "/media", storageLabel = "Audiobook library", storageShared = null,
+            noticePattern = null, noticeText = null, images = emptyMap(), services = emptyList(), arches = emptyList(),
+            authSetup = AuthSetupSpec("audiobookshelf", "config"),
+        )
+        val blocked = listOf(abs)
+
+        val byApp = DomainsCore.pendingLoginBlock(JSONObject().put("type", "app").put("id", "audiobookshelf"), blocked)
+        assertNotNull(byApp)
+        assertEquals("Audiobookshelf login is not set up yet", byApp!!.why)
+
+        val byPort = DomainsCore.pendingLoginBlock(JSONObject().put("type", "port").put("port", 13378), blocked)
+        assertNotNull(byPort)
+        assertEquals("Audiobookshelf login is not set up yet", byPort!!.why)
+
+        assertNull(DomainsCore.pendingLoginBlock(JSONObject().put("type", "app").put("id", "jellyfin"), blocked))
+        assertNull(DomainsCore.pendingLoginBlock(JSONObject().put("type", "port").put("port", 8096), blocked))
+        assertNull(DomainsCore.pendingLoginBlock(JSONObject().put("type", "static").put("path", ""), blocked))
+        assertNull(DomainsCore.pendingLoginBlock(JSONObject().put("type", "app").put("id", "audiobookshelf"), emptyList()))
+        assertNull(DomainsCore.pendingLoginBlock(JSONObject().put("type", "port").put("port", 13378), emptyList()))
     }
 }

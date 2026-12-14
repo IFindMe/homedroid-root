@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: write
+  actions: write # start the Website workflow once the release is published
 
 jobs:
   release:
@@ -37,6 +38,13 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+
+      # First, so a vulnerable dependency fails the release in minutes rather than after the builds.
+      - name: Scan bundled Go dependencies
+        run: |
+          native/prepare-go-sources.sh
+          go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
+          bash native/security-check.sh
 
       - name: Build native binaries
         run: native/build-all.sh arm64-v8a armeabi-v7a x86_64
@@ -67,13 +75,11 @@ jobs:
         with:
           node-version: 24
 
-      - name: Check dashboard behavior and bundled Go dependencies
+      - name: Check dashboard behavior
         run: |
           node tests/ipcam-dashboard.test.cjs
           node tests/cluster-dashboard.test.cjs
           node tests/mobile-dashboard.test.cjs
-          go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
-          bash native/security-check.sh
 
       - name: Collect APKs
         run: |
@@ -99,3 +105,13 @@ jobs:
           else
             gh release create "$TAG" dist/* --title "Homedroid ${TAG#v}" --notes-file "$notes" $pre
           fi
+
+      # A release created with GITHUB_TOKEN doesn't start "on: release" workflows, so start these
+      # here. Both do nothing yet if the Desktop workflow hasn't uploaded its archives; it starts
+      # them again when it has.
+      - name: Update the website and prepare the docs branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run pages.yml --ref main
+          gh workflow run release-docs.yml --ref main -f tag="$TAG"

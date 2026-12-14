@@ -8,6 +8,14 @@ class Config(ctx: Context) {
     /** Tokens and passwords, encrypted with a keystore key (older plaintext values move over on read). */
     private val secrets = SecretStore(prefs)
 
+    /**
+     * App language: [LocaleCore.SYSTEM] follows the phone, [LocaleCore.ENGLISH] and
+     * [LocaleCore.PORTUGUESE_BRAZIL] and [LocaleCore.ARABIC] pin it. Read by [MobileActivity] before the screen is built.
+     */
+    var language: String
+        get() = LocaleCore.normalize(prefs.getString("language", LocaleCore.DEFAULT))
+        set(v) = prefs.edit().putString("language", LocaleCore.normalize(v)).apply()
+
     /** Native phone interface only: system, light, dark or oled (true black for OLED screens). */
     var appearance: String
         get() = prefs.getString("appearance", "system")!!
@@ -37,9 +45,50 @@ class Config(ctx: Context) {
         get() = prefs.getBoolean("camera", false)
         set(v) = prefs.edit().putBoolean("camera", v).apply()
 
+    /** IPCam was armed on the phone and not turned off since, so it comes back with the server (see [CameraArmCore]). */
+    var cameraArmed: Boolean
+        get() = prefs.getBoolean("camera_armed", false)
+        set(v) = prefs.edit().putBoolean("camera_armed", v).apply()
+
     var wolEnabled: Boolean
         get() = prefs.getBoolean("wol", false)
         set(v) = prefs.edit().putBoolean("wol", v).apply()
+
+    /** IR blaster (see [IrBlaster]): sends infrared codes through the phone's emitter. */
+    var irEnabled: Boolean
+        get() = prefs.getBoolean("ir", false)
+        set(v) = prefs.edit().putBoolean("ir", v).apply()
+
+    /** Battery guard (see [BatteryGuard]): switches a smart plug to keep the battery between two levels. */
+    var batteryGuardEnabled: Boolean
+        get() = prefs.getBoolean("battery_guard", false)
+        set(v) = prefs.edit().putBoolean("battery_guard", v).apply()
+
+    var batteryGuardLow: Int
+        get() = prefs.getInt("battery_guard_low", BatteryGuardCore.DEFAULT_LOW)
+        set(v) = prefs.edit().putInt("battery_guard_low", v).apply()
+
+    var batteryGuardHigh: Int
+        get() = prefs.getInt("battery_guard_high", BatteryGuardCore.DEFAULT_HIGH)
+        set(v) = prefs.edit().putInt("battery_guard_high", v).apply()
+
+    var batteryGuardMethod: String
+        get() = prefs.getString("battery_guard_method", "GET")!!
+        set(v) = prefs.edit().putString("battery_guard_method", v).apply()
+
+    /** The plug's addresses can carry a token (a Home Assistant webhook id), so they are kept with the secrets. */
+    var batteryGuardOnUrl: String
+        get() = secrets.get("battery_guard_on").orEmpty()
+        set(v) = secrets.put("battery_guard_on", v)
+
+    var batteryGuardOffUrl: String
+        get() = secrets.get("battery_guard_off").orEmpty()
+        set(v) = secrets.put("battery_guard_off", v)
+
+    /** The Cloudflare solver (see [Solver]): a FlareSolverr-compatible service for Prowlarr, on this phone only. */
+    var solverEnabled: Boolean
+        get() = prefs.getBoolean("solver", false)
+        set(v) = prefs.edit().putBoolean("solver", v).apply()
 
     /** The Wi-Fi repeater (see [WifiRepeater]); it starts and stops with the server while this is on. */
     var repeaterEnabled: Boolean
@@ -71,6 +120,15 @@ class Config(ctx: Context) {
         get() = prefs.getBoolean("resume_after_update", false)
         // commit(), not apply(): the process is killed as soon as the update installs.
         set(v) { prefs.edit().putBoolean("resume_after_update", v).commit() }
+
+    /**
+     * Keep Homedroid's own logs (service output, install jobs, the web access log, SSH session
+     * and shell history, the MCP audit log) in memory only, to spare the phone's flash storage.
+     * Off by default. Change it through [ServerService.applyLogStorage], which also updates [LogStore].
+     */
+    var memoryOnlyLogs: Boolean
+        get() = prefs.getBoolean("memory_only_logs", false)
+        set(v) = prefs.edit().putBoolean("memory_only_logs", v).apply()
 
     var autostart: Boolean
         get() = prefs.getBoolean("autostart", true)
@@ -124,6 +182,11 @@ class Config(ctx: Context) {
         get() = prefs.getBoolean("tailscale_proxy", false)
         set(v) = prefs.edit().putBoolean("tailscale_proxy", v).apply()
 
+    /** Per-app Serve/Funnel routes as JSON ({appId: {mode, port, listen}}); see TailscaleServeCore. */
+    var tailscaleAppRoutes: String
+        get() = prefs.getString("tailscale_app_routes", "{}")!!
+        set(v) = prefs.edit().putString("tailscale_app_routes", v).apply()
+
     /** Host folder for an app's bulk data, or null to keep it inside Alpine. */
     fun storageDir(app: AppDef): String? = prefs.getString("storage.${app.storageKey}", null)
 
@@ -144,6 +207,14 @@ class Config(ctx: Context) {
         get() = secrets.get("dashboard_password")
             ?: if (secrets.unreadable("dashboard_password")) "" else randomPassword().also { secrets.put("dashboard_password", it) }
         set(value) = secrets.put("dashboard_password", value)
+
+    /**
+     * Salted hash of the optional read-only viewer password (see [ViewerAccessCore]); empty when
+     * there is none. Only the hash is stored, so the phone cannot show the viewer password again.
+     */
+    var viewerPasswordHash: String
+        get() = secrets.get("viewer_password_hash").orEmpty()
+        set(value) = secrets.put("viewer_password_hash", value)
 
     private fun randomPassword(): String {
         val alphabet = "abcdefghijkmnpqrstuvwxyz23456789"

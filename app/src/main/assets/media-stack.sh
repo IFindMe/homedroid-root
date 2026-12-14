@@ -7,11 +7,13 @@
 #   media-stack link            connect everything that is installed and running (safe to repeat)
 #   media-stack seerr-link      wait for Seerr's first-run setup, then add Radarr and Sonarr to it
 #   media-stack libraries       add the Movies and Shows libraries to Jellyfin
+#   media-stack tag             tag Prowlarr's new indexers for the Cloudflare solver (also runs every 15 s inside Prowlarr)
 #   media-stack keys            show the API keys
 #
 # Connections made, each only once and only if missing, so changes made in the apps are kept:
-#   Radarr, Sonarr  -> qBittorrent (download client), /media/Movies or /media/Shows (root folder)
-#   Prowlarr        -> Radarr and Sonarr (indexer sync), qBittorrent (download client)
+#   Radarr, Sonarr  -> qBittorrent and/or aria2 (download clients), /media/Movies or /media/Shows (root folder)
+#   Prowlarr        -> Radarr and Sonarr (indexer sync), qBittorrent and/or aria2 (download clients)
+#   Prowlarr        -> Cloudflare solver (a FlareSolverr indexer proxy; its indexers get the "flaresolverr" tag, once each)
 #   Seerr           -> Radarr and Sonarr (requests), after its setup wizard
 #   Jellyfin        -> "Movies" and "Shows" libraries on the same folders
 set -u
@@ -20,6 +22,8 @@ set -u
 R=${MEDIA_STACK_ROOT:-}
 MEDIA=/media
 QBT=http://127.0.0.1:8081
+ARIA2=http://127.0.0.1:6800
+FLARE=http://127.0.0.1:8191
 
 port() { case $1 in prowlarr) echo 9696 ;; radarr) echo 7878 ;; sonarr) echo 8989 ;; esac; }
 api() { case $1 in prowlarr) echo v1 ;; *) echo v3 ;; esac; }
@@ -72,8 +76,8 @@ install_app() {
     rm -rf "$tmp" "$R/opt/$name.old"
   fi
   mkdir -p "$R/var/lib/$app"
-  # First settings only on first install, so the user's own are kept. Logins use a form; the
-  # app asks for a username and password on the first visit. Updates come with Homedroid.
+  # First settings only on first install. Keep Forms active while the initial account is
+  # created through the app's API key. Updates come with Homedroid.
   if [ ! -s "$R/var/lib/$app/config.xml" ]; then
     # It holds the API key: readable by its owner only, and in place only once complete.
     ( umask 077; cat > "$R/var/lib/$app/config.xml.new" ) <<XML
@@ -157,7 +161,40 @@ call() { # app method path [json]
 }
 up() { installed "$1" && call "$1" GET /system/status >/dev/null 2>&1; }
 wait_up() { i=0; until up "$1"; do i=$((i + 1)); [ $i -gt 120 ] && return 1; sleep 5; done; }
-qbt_up() { [ -x "$R/usr/bin/qbittorrent-nox" ] && curl -fsS -m 5 -o /dev/null "$QBT/api/v2/app/version" 2>/dev/null; }
+
+# Fresh installs and affected existing installs have Forms enabled but no user. Use the
+# authenticated host settings API while Forms remains enabled, preserving all other settings.
+initial_login() (
+  login="$R/var/lib/$1/.homedroid-password"
+  host=$(call "$1" GET /config/host/1 2>/dev/null) || return 1
+  printf '%s' "$host" | jq -e '.id == 1 and .username == "" and .authenticationMethod == "forms" and .authenticationRequired == "enabled"' >/dev/null || return 0
+  umask 077
+  if [ ! -s "$login" ]; then
+    password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+    [ "${#password}" -eq 32 ] || return 1
+    printf '%s\n' "$password" > "$login.new" && mv "$login.new" "$login" || return 1
+  fi
+  # Pass the credential over stdin so the curl command line and logs do not contain it.
+  printf '%s' "$host" | jq -ce --rawfile password "$login" '
+    .username = "homedroid" | .password = ($password | rtrimstr("\n")) | .passwordConfirmation = .password
+  ' | curl -fsS -m 30 -X PUT -H "X-Api-Key: $(key "$1")" -H 'Content-Type: application/json' \
+    --data-binary @- "http://127.0.0.1:$(port "$1")/api/$(api "$1")/config/host/1" >/dev/null 2>&1
+)
+flare_up() { curl -fsS -m 5 -o /dev/null "$FLARE/health" 2>/dev/null; } # the Cloudflare solver module, inside the app
+# qBittorrent's Web UI asks everyone to log in, this phone included. Its module keeps the generated
+# password in this file; with no file (a password the user set themselves), nothing is attempted,
+# so a wrong guess never counts toward qBittorrent's ban on repeated failed logins.
+QBT_CRED=$R/var/lib/qbittorrent/.homedroid-webui
+qbt_up() {
+  [ -x "$R/usr/bin/qbittorrent-nox" ] && [ -s "$QBT_CRED" ] &&
+    [ "$(curl -sS -m 5 -d username=admin --data-urlencode "password@$QBT_CRED" "$QBT/api/v2/auth/login" 2>/dev/null)" = 'Ok.' ]
+}
+aria2_secret() { sed -n 's/^rpc-secret=//p' "$R/var/lib/aria2/aria2.conf" 2>/dev/null; }
+aria2_up() {
+  [ -x "$R/usr/bin/aria2c" ] || return 1
+  jq -nc --arg t "token:$(aria2_secret)" '{jsonrpc: "2.0", id: "media-stack", method: "aria2.getVersion", params: [$t]}' |
+    curl -fsS -m 5 -o /dev/null --data-binary @- "$ARIA2/jsonrpc" 2>/dev/null
+}
 
 # A provider from the app's schema with the given fields set, as JSON. $4 is a jq object.
 from_schema() { # app path implementation fields-json name
@@ -183,9 +220,36 @@ add_qbittorrent() { # app category-field category
   qbt_up || return 2
   has_named "$1" /downloadclient qBittorrent && return 0
   body=$(from_schema "$1" /downloadclient QBittorrent \
-    "{\"host\":\"127.0.0.1\",\"port\":8081,\"useSsl\":false,\"username\":\"\",\"password\":\"\",\"$2\":\"$3\"}" qBittorrent) || return 1
+    "$(jq -nc --arg p "$(cat "$QBT_CRED")" --arg f "$2" --arg c "$3" \
+      '{host: "127.0.0.1", port: 8081, useSsl: false, username: "admin", password: $p} + {($f): $c}')" qBittorrent) || return 1
   call "$1" POST '/downloadclient?forceSave=true' "$body" >/dev/null || return 1
   log "$(title "$1") now sends downloads to qBittorrent"
+}
+
+# Connections made while qBittorrent let this phone in without a login have no username. Give them
+# the login, on every pass; one with a username (the user's own, or already updated) is left alone.
+fix_qbittorrent_login() { # app
+  qbt_up || return 0
+  list=$(call "$1" GET /downloadclient) || return 0
+  id=$(printf '%s' "$list" | jq -r '[.[] | select(.implementation == "QBittorrent"
+    and ([.fields[] | select(.name == "username") | .value // ""][0] // "") == "")][0].id // empty')
+  [ -n "$id" ] || return 0
+  body=$(printf '%s' "$list" | jq -c --argjson id "$id" --arg p "$(cat "$QBT_CRED")" '
+    [.[] | select(.id == $id)][0]
+    | .fields |= map(if .name == "username" then .value = "admin" elif .name == "password" then .value = $p else . end)') || return 0
+  call "$1" PUT "/downloadclient/$id?forceSave=true" "$body" >/dev/null || return 0
+  log "$(title "$1") now logs in to qBittorrent"
+}
+
+# Radarr, Sonarr and Prowlarr talk to aria2 over XML-RPC at /rpc. aria2 has no categories, so
+# downloads all land in its own folder (/media/Downloads), where the apps pick them up.
+add_aria2() { # app
+  aria2_up || return 2
+  has_named "$1" /downloadclient aria2 && return 0
+  body=$(from_schema "$1" /downloadclient Aria2 \
+    "$(jq -nc --arg t "$(aria2_secret)" '{host: "127.0.0.1", port: 6800, rpcPath: "/rpc", useSsl: false, secretToken: $t}')" aria2) || return 1
+  call "$1" POST '/downloadclient?forceSave=true' "$body" >/dev/null || return 1
+  log "$(title "$1") now sends downloads to aria2"
 }
 
 add_root() { # app folder
@@ -205,6 +269,52 @@ add_to_prowlarr() { # radarr|sonarr
   log "Prowlarr now gives its indexers to $(title "$1")"
 }
 
+# The Cloudflare solver (Homedroid's FlareSolverr-compatible module) is added as an indexer proxy with a "flaresolverr" tag. Prowlarr only sends an
+# indexer through a proxy when both carry the same tag, so nothing changes until the user tags an
+# indexer that Cloudflare blocks.
+add_flaresolverr() {
+  flare_up || return 2
+  has_named prowlarr /indexerproxy FlareSolverr && return 0
+  tag=$(call prowlarr GET /tag | jq -r '[.[] | select(.label == "flaresolverr")][0].id // empty') || return 1
+  if [ -z "$tag" ]; then
+    tag=$(call prowlarr POST /tag '{"label":"flaresolverr"}' | jq -r '.id // empty') || return 1
+  fi
+  [ -n "$tag" ] || return 1
+  body=$(from_schema prowlarr /indexerproxy FlareSolverr "{\"host\":\"$FLARE/\"}" FlareSolverr) || return 1
+  body=$(printf '%s' "$body" | jq -c --argjson t "$tag" '.tags = [$t]') || return 1
+  call prowlarr POST '/indexerproxy?forceSave=true' "$body" >/dev/null || return 1
+  log "Prowlarr can solve Cloudflare checks with FlareSolverr for indexers tagged flaresolverr"
+}
+
+# Every indexer in Prowlarr gets the "flaresolverr" tag, once, so the solver is used where a site
+# shows a Cloudflare check without anything to set per indexer. This costs nothing elsewhere:
+# Prowlarr sends a request through the proxy only after the site has answered with a Cloudflare
+# check, and an app without tags (the ones made above) still gets every indexer. The ids already
+# tagged are remembered, so an indexer whose tag the user removes stays as it is, and an indexer
+# added later is tagged on a later pass.
+tag_indexers() {
+  has_named prowlarr /indexerproxy FlareSolverr || return 0
+  tag=$(call prowlarr GET /tag | jq -r '[.[] | select(.label == "flaresolverr")][0].id // empty') || return 1
+  [ -n "$tag" ] || return 0
+  done=$R/var/lib/prowlarr/.homedroid-tagged-indexers
+  ids=$(call prowlarr GET /indexer | jq -r --argjson t "$tag" '.[] | select((.tags // []) | index($t) | not) | .id') || return 1
+  new=
+  for id in $ids; do grep -qx "$id" "$done" 2>/dev/null || new="$new $id"; done
+  [ -n "$new" ] || return 0
+  body=$(printf '%s\n' $new | jq -Rn --argjson t "$tag" '{ids: [inputs | tonumber], tags: [$t], applyTags: "add"}') || return 1
+  call prowlarr PUT /indexer/bulk "$body" >/dev/null || return 1
+  printf '%s\n' $new >> "$done"
+  log "Prowlarr's indexers are tagged flaresolverr, so Cloudflare checks are passed for them:$new"
+}
+
+# The tagging alone, on its own short pass: Prowlarr tests an indexer when it is added, and the test
+# only uses the proxy for a tagged indexer, so a new one is tagged within seconds, not minutes.
+tag_pass() {
+  mkdir -p "$R/var/lib"
+  ( flock 9 && tag_indexers ) 9>"$R/var/lib/.media-stack.lock"
+  return 0
+}
+
 # One pass at a time: every app starts its own, often at the same moment, and two passes could
 # each add the same connection.
 link() {
@@ -216,16 +326,24 @@ link() {
 link_now() {
   if up radarr; then
     once radarr qbittorrent add_qbittorrent radarr movieCategory radarr
+    fix_qbittorrent_login radarr
+    once radarr aria2 add_aria2 radarr
     once radarr root add_root radarr "$MEDIA/Movies"
   fi
   if up sonarr; then
     once sonarr qbittorrent add_qbittorrent sonarr tvCategory tv-sonarr
+    fix_qbittorrent_login sonarr
+    once sonarr aria2 add_aria2 sonarr
     once sonarr root add_root sonarr "$MEDIA/Shows"
   fi
   if up prowlarr; then
     once prowlarr qbittorrent add_qbittorrent prowlarr category prowlarr
+    fix_qbittorrent_login prowlarr
+    once prowlarr aria2 add_aria2 prowlarr
     once prowlarr radarr add_to_prowlarr radarr
     once prowlarr sonarr add_to_prowlarr sonarr
+    once prowlarr flaresolverr add_flaresolverr
+    tag_indexers
   fi
   jellyfin_libraries
   return 0
@@ -234,10 +352,15 @@ link_now() {
 run_app() {
   app=$1 name=$(title "$1")
   installed "$app" || { echo "$name is not installed"; exit 1; }
-  echo "Homedroid media stack: set your username and password on the first visit. Homedroid connects $name to the other media apps for you."
   # Connect once the app answers, then look again every few minutes: for apps installed or
   # started later, and to retry anything that failed. Done connections cost one status check.
-  ( wait_up "$app" && while :; do link; sleep 300; done ) &
+  ( wait_up "$app" && while :; do
+    initial_login "$app" || log "$name could not prepare its initial login; will retry"
+    link
+    sleep 300
+  done ) &
+  # Prowlarr also looks for new indexers every few seconds; the check is two small requests.
+  if [ "$app" = prowlarr ]; then ( wait_up "$app" && while :; do tag_pass; sleep 15; done ) & fi
   exec "$R/opt/$name/$name" -nobrowser -data="$R/var/lib/$app"
 }
 
@@ -306,6 +429,8 @@ case ${1:-} in
 install) install_app "$2" ;;
 run) run_app "$2" ;;
 link) link ;;
+tag) tag_pass ;;
+initial-login) initial_login "$2" ;;
 libraries) jellyfin_libraries ;;
 seerr-link) seerr_link ;;
 keys) keys ;;

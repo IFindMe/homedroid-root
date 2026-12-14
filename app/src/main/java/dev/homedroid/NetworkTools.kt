@@ -3,6 +3,8 @@ package dev.homedroid
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.system.Os
 import android.system.OsConstants.SIGKILL
 import org.json.JSONObject
@@ -139,8 +141,9 @@ class NetworkTools(private val ctx: Context, private val paths: Paths) {
             }
         }.getOrDefault(emptyList())
         val ssid = runCatching {
-            (cm.activeNetwork?.let(cm::getNetworkCapabilities)?.transportInfo as? WifiInfo)?.ssid
-                ?.takeIf { it != "<unknown ssid>" }?.trim('"')
+            val info = if (Build.VERSION.SDK_INT >= 29) cm.activeNetwork?.let(cm::getNetworkCapabilities)?.transportInfo as? WifiInfo
+            else @Suppress("DEPRECATION") ctx.applicationContext.getSystemService(WifiManager::class.java)?.connectionInfo
+            info?.ssid?.takeIf { it != "<unknown ssid>" }?.trim('"')
         }.getOrNull()
         return JSONObject().put("enabled", enabled).put("interfaces", jsonArray(interfaces))
             .put("ssid", ssid ?: JSONObject.NULL).put("gateway", jsonArray(lp?.routes.orEmpty().filter { it.isDefaultRoute }.mapNotNull { it.gateway?.hostAddress }))
@@ -243,12 +246,12 @@ class NetworkTools(private val ctx: Context, private val paths: Paths) {
         fun run(argv: List<String>, upload: Boolean = false): Int {
             synchronized(this) {
                 if (cancelled) return -1
-                val pb = ProcessBuilder(listOf("/system/bin/setsid") + alpine.command(argv)).directory(paths.home).redirectErrorStream(true)
+                val pb = ProcessBuilder(Setsid.prefix + alpine.command(argv)).directory(paths.home).redirectErrorStream(true)
                 pb.environment().putAll(paths.env())
                 pb.environment().putAll(alpine.processEnv())
                 process = pb.start()
-                // setsid execs in place: the child's pid is the group to signal, as in Supervisor.
-                pgid = Regex("pid=(\\d+)").find(process.toString())?.groupValues?.get(1)?.toInt() ?: 0
+                // The group to signal, as in Supervisor; see Setsid.
+                pgid = Setsid.groupOf(Regex("pid=(\\d+)").find(process.toString())?.groupValues?.get(1)?.toInt() ?: 0)
                 check(pgid > 0) { "Cannot determine process group" }
             }
             val p = process!!

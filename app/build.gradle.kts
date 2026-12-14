@@ -41,9 +41,9 @@ android {
         applicationId = if (providers.gradleProperty("cameraTest").orNull == "true") "dev.homedroid.cameratest" else "dev.homedroid.root"
         minSdk = 29
         targetSdk = 36
-        // From 0.9.6.1 the code is the version times 10 (0.9.6.5 = 9065, 1.1.0 = 11000).
-        versionCode = 11000
-        versionName = "1.1.0-root"
+        // Root edition tracks upstream versions with a -root suffix (1.2.3 = 12030).
+        versionCode = 12030
+        versionName = "1.2.3-root"
         testInstrumentationRunner = "dev.homedroid.CameraHardwareTest"
     }
 
